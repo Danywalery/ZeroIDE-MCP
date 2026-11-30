@@ -10,6 +10,8 @@
 
 [v0.6.0](https://github.com/Danywalery/ZeroIDE-MCP/releases/latest) · [Install](#install) · [Connections](CONNECTIONS.md) · [Security](SECURITY.md) · [Telegram @danywalery](https://t.me/danywalery) · [Русская версия](README.ru.md)
 
+[![Danywalery/ZeroIDE-MCP MCP server](https://glama.ai/mcp/servers/Danywalery/ZeroIDE-MCP/badges/score.svg)](https://glama.ai/mcp/servers/Danywalery/ZeroIDE-MCP)
+
 </div>
 
 ZeroIDE MCP is an [MCP](https://modelcontextprotocol.io) server with a Windows tray app. Any AI client that supports MCP (Claude, ChatGPT, Cursor, Codex, Notion and others) gets tools to run PowerShell commands and work with files on this PC. The server is off by default: you switch it on in the tray for as long as you need it, approve sensitive actions and see every call in the audit log.
