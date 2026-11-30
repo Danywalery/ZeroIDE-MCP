@@ -985,7 +985,7 @@ const TRAY_CONTROL_PORT = parseInt(
   10
 );
 const TRAY_CONTROL_SECRET = process.env.TRAY_CONTROL_SECRET || "";
-const SERVER_VERSION = "0.6.0"; // keep equal to server/package.json and agent-manifest.json
+const SERVER_VERSION = "0.6.1"; // keep equal to server/package.json and agent-manifest.json
 
 const AUDIT_MAX_BYTES = 5 * 1024 * 1024; // lowered from 20 MB on 15.08 — at 20 MB rotation never triggered
 const AUDIT_MAX_GENERATIONS = 5;
@@ -3472,6 +3472,17 @@ async function handleAwaitOwner(args, extra) {
   const summary = String(args.summary || "").trim().slice(0, 500);
   const continueStandby = Boolean(args.continueStandby);
   const waitMinutes = Math.min(Math.max(Number(args.waitMinutes) || 5, 0.1), 30);
+  if ((extra?.mode || "ask") === "deny") {
+    // await_owner takes the custom (bypass) path, so the Tools switch is enforced here.
+    audit({ tool: "await_owner", agent: slot.agentName, ok: false, reason: "TOOL_DENIED_BY_MODE" });
+    return textResult(
+      [
+        tr("DENIED [TOOL_DENIED]: the PC owner turned off standby in the tray (Settings → Tools). Do NOT retry: finish your turn and reply in the chat as usual.", "ОТКАЗ [TOOL_DENIED]: владелец ПК отключил ожидание в трее (Настройки → Инструменты). НЕ повторяй вызов: заверши ход и ответь в чате как обычно."),
+        "tool: await_owner",
+      ].join("\n"),
+      true
+    );
+  }
 
   if (!continueStandby || !slot.standbyUntilMs || slot.standbyUntilMs <= Date.now()) {
     slot.standbyUntilMs = Date.now() + Math.round(waitMinutes * 60 * 1000);
@@ -3611,6 +3622,17 @@ async function handleAgentMessage(args, extra) {
   const action = args.action || (args.text ? "send" : "list_agents");
   const caller = extra?.caller || LEGACY_CALLER;
   const slot = extra?.agentSlot || resolveAgentSlot({ caller }, args.from || args.agent);
+  if ((extra?.mode || "ask") === "deny") {
+    // agent_message takes the custom (bypass) path, so the Tools switch is enforced here.
+    audit({ tool: "agent_message", agent: slot.agentName, action, ok: false, reason: "TOOL_DENIED_BY_MODE" });
+    return textResult(
+      [
+        tr("DENIED [TOOL_DENIED]: the PC owner turned off messages between agents (Settings → Tools). Do NOT retry: continue on your own.", "ОТКАЗ [TOOL_DENIED]: владелец ПК отключил сообщения между агентами (Настройки → Инструменты). НЕ повторяй вызов: продолжай сам."),
+        "tool: agent_message",
+      ].join("\n"),
+      true
+    );
+  }
   if (action === "list_agents") {
     const list = Array.from(agentRegistry.values()).map((a) => ({
       agentId: a.agentId,
@@ -4550,7 +4572,7 @@ function makeServer(ctx) {
     {
       title: "Standby for owner (5 min)",
       description:
-        "Call at the end of a completed task (right after `task_status({ status: 'done' })`) to hold the MCP connection open for 5 minutes (default `waitMinutes: 5`) so the PC owner can send you follow-up instructions from the ZeroIDE tray even if they do not have access to the chat window. Uses 45-second keepalive pulses under the hood so cloud proxies never time out. If it returns `STANDBY_KEEPALIVE`, immediately call `await_owner({ agent, continueStandby: true })` until either the owner sends a message (`NEW_INSTRUCTION_FROM_OWNER`) or the 5 minutes expire (`STANDBY_TIMEOUT_COMPLETED` / `STANDBY_RELEASED_BY_OWNER`).",
+        "Call ONLY when the PC owner asked you to wait for follow-up instructions in the ZeroIDE tray, or when `task_status` / `journal_entry` returns `[HOLD_AFTER_TASK_ENABLED_BY_OWNER]`; after a normal task just reply in the chat. When called (right after `task_status({ status: 'done' })`), it holds the MCP connection open for 5 minutes (default `waitMinutes: 5`) so the owner can send you follow-up instructions from the tray even without access to the chat window. If the owner turned this tool off, the call is refused at once: do not retry. Uses 45-second keepalive pulses under the hood so cloud proxies never time out. If it returns `STANDBY_KEEPALIVE`, immediately call `await_owner({ agent, continueStandby: true })` until either the owner sends a message (`NEW_INSTRUCTION_FROM_OWNER`) or the 5 minutes expire (`STANDBY_TIMEOUT_COMPLETED` / `STANDBY_RELEASED_BY_OWNER`).",
       inputSchema: {
         summary: z.string().optional().describe("Short completion message shown to the owner in the tray chat card while waiting."),
         waitMinutes: z.number().optional().describe("Total standby duration in minutes (default 5)."),

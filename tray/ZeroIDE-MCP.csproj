@@ -10,8 +10,8 @@
     <RootNamespace>ZeroIDE.Mcp</RootNamespace>
     <!-- The ZeroIDE logo: exe icon in Explorer/taskbar and the icon of every ZeroIDE window. -->
     <ApplicationIcon>../assets/zeroide-logo.ico</ApplicationIcon>
-    <Version>0.6.0</Version>
-    <InformationalVersion>0.6.0</InformationalVersion>
+    <Version>0.6.1</Version>
+    <InformationalVersion>0.6.1</InformationalVersion>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>

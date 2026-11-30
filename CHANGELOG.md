@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.1 — 2026-11-30
+
+A fix release: tools you switch off in **Settings → Tools** now really stay off.
+
+### Fixed
+
+- **Switched-off standby no longer holds agents.** `await_owner` (**Keep agent connected (5 min)**) ignored the **Off** mode: agents could still call it after every task and keep the chat waiting in the tray for 5 minutes. The call is now refused at once with `TOOL_DENIED`, and the agent is told to finish its turn in the chat.
+- **Switched-off agent messenger is refused too.** `agent_message` (**Agent messenger**) had the same gap and now refuses right away when it is off.
+- **Clearer standby description.** The tool description no longer asks agents to wait after every task, only when the owner asked them to wait in the tray or turned holding on. Clients that cache tool lists (ChatGPT, for example) show the new text after the connection is refreshed.
+- **Tests.** New guardian check G8: both tools refuse when off (no 5-minute wait), still work when allowed, and the standby description stays conditional.
+
 ## 0.6.0 — 2026-11-30
 
 The agent swarm and API subagents arrive as a beta. Both are **off by default** and turn on together with one switch in **Settings → Subagents**.

@@ -1,8 +1,20 @@
-# ZeroIDE MCP 0.6.0
+# ZeroIDE MCP 0.6.1
 
-Agent swarm and API subagents in beta: several AI chats share one task, external models help the coordinator. Off by default.
+Fix release: tools you switch off in Settings → Tools now really stay off, so agents no longer wait 5 minutes in the tray after every task.
 
-## What's new since v0.5.0
+## Fixed in 0.6.1
+
+- **Switched-off standby no longer holds agents.** With **Keep agent connected (5 min)** set to **Off**, agents could still call it after every task and wait 5 minutes in the tray. Now the call is refused at once and the agent simply answers in the chat.
+- **Switched-off Agent messenger is refused too.** It had the same gap.
+- **Clearer description.** The standby tool now asks agents to wait only when you asked them to or turned holding on. ChatGPT and other clients that remember tool lists show the new text after you refresh the connection.
+
+## Исправлено в 0.6.1
+
+- **Выключенное ожидание больше не держит агента.** Если у «Не разрывать связь агента (5 мин)» стоял режим «Отключён», агенты всё равно могли вызывать его после каждой задачи и ждать в трее 5 минут. Теперь вызов сразу отклоняется, и агент просто отвечает в чате.
+- **«Мессенджер агентов» в режиме «Отключён» тоже отказывает.** Там была та же дыра.
+- **Понятнее описание.** Инструмент ожидания теперь просит ждать, только если вы сами попросили или включили удержание. ChatGPT и другие клиенты, которые запоминают список инструментов, покажут новый текст после обновления подключения.
+
+## New in 0.6.0 (if you are updating from 0.5.0)
 
 - **Agent swarm (beta, off by default).** One chat opens a swarm and becomes the coordinator; other chats join with a short phrase (shown in the interface language) and take free roles. A swarm has a shared message feed, file and folder locks so nobody overwrites another member's work, wake-ups every 45 seconds and a 5-minute standby while members wait for the next job. Chats outside a swarm keep working on their own and never see it. Several swarms can run at once.
 - **API subagents (beta, off by default).** Connect any OpenAI-compatible service (a Base URL and a key, encrypted with Windows DPAPI). The swarm coordinator can ask an **adviser** for a quick answer or a review, or give a **worker** a task inside one project folder: the worker edits files and runs PowerShell there under your usual permissions, approval cards, risk checks and undo, then reports back. Models are picked by task type, a failing model or service hands the task to the next one, and per-service RPM/RPH limits plus a shared hourly answer limit keep costs in check. Every call asks for approval by default.
@@ -15,7 +27,7 @@ Agent swarm and API subagents in beta: several AI chats share one task, external
 
 Full changelog in `CHANGELOG.md`. Questions, ideas or collaboration: [Telegram @danywalery](https://t.me/danywalery).
 
-## Коротко по-русски
+## Коротко по-русски о 0.6.0
 
 - **Рой агентов (бета, по умолчанию выключен).** Несколько ИИ-чатов делят одну задачу: один чат собирает рой и раздаёт роли, остальные подключаются фразой из настроек. Общая доска заданий, закрепление файлов и ожидание следующего задания.
 - **Субагенты по API (бета).** Координатор роя может поручить часть работы внешней модели через OpenAI-совместимый сервис: спросить совета или дать задачу в одной папке проекта. Каждый вызов по умолчанию ждёт подтверждения.
@@ -24,7 +36,7 @@ Full changelog in `CHANGELOG.md`. Questions, ideas or collaboration: [Telegram @
 - **Компактные комнаты субагентов** в панели трея: сворачиваются в одну строку, завершённые можно скрыть.
 - Одноразовые ссылки на картинки, русский текст в PowerShell 5.1 больше не ломается, исправлены повторное подключение чатов и сообщения между агентами, а run_command больше не зависает из-за фоновых процессов, оставленных командой. Инструментов теперь 21.
 
-## Update from 0.5.0
+## Update from 0.5.0 or 0.6.0
 
 ZeroIDE checks GitHub Releases on startup and every 12 hours and shows an update banner with **What's new**. The package is verified against `zeroide-mcp.zip.sha256`; settings, tokens and connections are kept. With auto-update on, it installs only while MCP is off. The swarm and subagents stay off until you turn them on.
 
@@ -38,10 +50,6 @@ The installer needs no administrator rights, installs to `%LOCALAPPDATA%\ZeroIDE
 
 Success means a real connection from your AI client, not only a passing local check. Never paste keys or tokens into a chat or a log.
 
-## Tests
-
-The release build reruns all automated suites: connection registry, CLI, installer and package contract, tray connection runtime, onboarding helpers, isolated server checks, security checks, the v0.4 and v0.5 suites (now with the swarm and subagent tools) and the tray UI suite, which now also covers the Subagents switch and its warnings, the rooms card, the beta badge and the trial notice.
-
 ## Known limits
 
 - The agent swarm and API subagents are a beta: they are just being introduced and may behave unpredictably. Keep an eye on what agents do.
@@ -49,5 +57,4 @@ The release build reruns all automated suites: connection registry, CLI, install
 - The tray targets .NET 8 (Microsoft support ended on 10 November 2026). A move to a newer .NET is planned.
 - Risk ratings are rules, not a guarantee: a harmful command they do not recognize is shown as low risk. Commands still wait for your approval by default, so read them before allowing.
 - Undo covers changes made through `write_file`, `edit_file` and `file_ops`. Changes made by `run_command` are not recorded; prefer the file tools when you want them reversible.
-- Not qualified yet: clean-PC onboarding with each AI client, provider-specific handover, recovery after a reboot or crash, Cloudflare and Tailscale reachability, OAuth issuer migration.
 - It is not a sandbox: allowed commands run with your Windows user's permissions.

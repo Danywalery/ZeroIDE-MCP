@@ -8,7 +8,7 @@
   <a href="https://github.com/Danywalery/ZeroIDE-MCP/releases/latest/download/zeroide-mcp.zip"><img src="docs/media/buttons/download-en.svg" height="36" alt="Download zeroide-mcp.zip"></a>&nbsp;&nbsp;<a href="https://danywalery.github.io/zeroide-mcp-site/"><img src="docs/media/buttons/website-en.svg" height="36" alt="ZeroIDE MCP Website"></a>&nbsp;&nbsp;<a href="https://danywalery.github.io/zeroide-mcp-site/#live"><img src="docs/media/buttons/demo-en.svg" height="36" alt="Live Demo in Browser"></a>&nbsp;&nbsp;<a href="https://github.com/Danywalery/ZeroIDE-MCP/releases/latest"><img src="docs/media/buttons/release-en.svg" height="36" alt="Releases"></a>&nbsp;&nbsp;<a href="https://t.me/danywalery"><img src="docs/media/buttons/telegram.svg" height="36" alt="Telegram @danywalery"></a>
 </p>
 
-[v0.6.0](https://github.com/Danywalery/ZeroIDE-MCP/releases/latest) · [Install](#install) · [Connections](CONNECTIONS.md) · [Security](SECURITY.md) · [Telegram @danywalery](https://t.me/danywalery) · [Русская версия](README.ru.md)
+[v0.6.1](https://github.com/Danywalery/ZeroIDE-MCP/releases/latest) · [Install](#install) · [Connections](CONNECTIONS.md) · [Security](SECURITY.md) · [Telegram @danywalery](https://t.me/danywalery) · [Русская версия](README.ru.md)
 
 [![Danywalery/ZeroIDE-MCP MCP server](https://glama.ai/mcp/servers/Danywalery/ZeroIDE-MCP/badges/score.svg)](https://glama.ai/mcp/servers/Danywalery/ZeroIDE-MCP)
 
@@ -16,7 +16,7 @@
 
 ZeroIDE MCP is an [MCP](https://modelcontextprotocol.io) server with a Windows tray app. Any AI client that supports MCP (Claude, ChatGPT, Cursor, Codex, Notion and others) gets tools to run PowerShell commands and work with files on this PC. The server is off by default: you switch it on in the tray for as long as you need it, approve sensitive actions and see every call in the audit log.
 
-> **Status: 0.6.0.** New in beta: the agent swarm (several AI chats on one task) and API subagents, both off by default and turned on with one switch in **Settings → Subagents**. Since 0.5.0: risk cards with a diff, self-protection and undo of agent changes in **Settings → Changes**. Manual installation with a step-by-step wizard, no agent needed. The automated suites pass in CI; the manual path was tested on a clean PC (install, ngrok) and on a development PC (Tailscale, uninstall). Not all AI clients have been tested. See [Known limits](#known-limits).
+> **Status: 0.6.1.** New in beta: the agent swarm (several AI chats on one task) and API subagents, both off by default and turned on with one switch in **Settings → Subagents**. Since 0.5.0: risk cards with a diff, self-protection and undo of agent changes in **Settings → Changes**. Manual installation with a step-by-step wizard, no agent needed. The automated suites pass in CI; the manual path was tested on a clean PC (install, ngrok) and on a development PC (Tailscale, uninstall). Not all AI clients have been tested. See [Known limits](#known-limits).
 
 ## Demo
 

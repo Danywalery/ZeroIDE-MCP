@@ -66,7 +66,7 @@
                    "toolsListAcceptHeader":  "application/json, text/event-stream",
                    "clientName":  "ZeroIDE connection verifier"
                },
-    "version":  "0.6.0",
+    "version":  "0.6.1",
     "onboarding":  {
                        "localCheck":  "tools/Test-LocalMcp.ps1",
                        "preferredAuthentication":  "OAuth, otherwise named scoped expiring token",

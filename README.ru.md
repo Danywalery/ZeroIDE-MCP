@@ -8,13 +8,13 @@
   <a href="https://github.com/Danywalery/ZeroIDE-MCP/releases/latest/download/zeroide-mcp.zip"><img src="docs/media/buttons/download-ru.svg" height="36" alt="Скачать zeroide-mcp.zip"></a>&nbsp;&nbsp;<a href="https://danywalery.github.io/zeroide-mcp-site/"><img src="docs/media/buttons/website-ru.svg" height="36" alt="Открыть сайт ZeroIDE MCP"></a>&nbsp;&nbsp;<a href="https://danywalery.github.io/zeroide-mcp-site/#live"><img src="docs/media/buttons/demo-ru.svg" height="36" alt="Живое демо в браузере"></a>&nbsp;&nbsp;<a href="https://github.com/Danywalery/ZeroIDE-MCP/releases/latest"><img src="docs/media/buttons/release-ru.svg" height="36" alt="Релизы"></a>&nbsp;&nbsp;<a href="https://t.me/danywalery"><img src="docs/media/buttons/telegram.svg" height="36" alt="Telegram @danywalery"></a>
 </p>
 
-[v0.6.0](https://github.com/Danywalery/ZeroIDE-MCP/releases/latest) · [Установка](#установка) · [Подключения](CONNECTIONS.md) · [Безопасность](SECURITY.md) · [Telegram @danywalery](https://t.me/danywalery) · [English](README.md)
+[v0.6.1](https://github.com/Danywalery/ZeroIDE-MCP/releases/latest) · [Установка](#установка) · [Подключения](CONNECTIONS.md) · [Безопасность](SECURITY.md) · [Telegram @danywalery](https://t.me/danywalery) · [English](README.md)
 
 </div>
 
 ZeroIDE MCP — [MCP](https://modelcontextprotocol.io)-сервер с приложением в трее Windows. Любой AI-клиент с поддержкой MCP (Claude, ChatGPT, Cursor, Codex, Notion и другие) получает инструменты для команд PowerShell и работы с файлами на этом ПК. По умолчанию сервер выключен: ты включаешь его в трее на нужное время, подтверждаешь важные действия и видишь каждый вызов в журнале аудита.
 
-> **Статус: 0.6.0.** Новое в бете: рой агентов (несколько ИИ-чатов на одной задаче) и субагенты по API. Оба по умолчанию выключены и включаются одним переключателем в **Настройки → Субагенты**. С версии 0.5.0: карточки риска с diff, самозащита и отмена правок агентов в **Настройки → Изменения**. Ручная установка с пошаговым мастером, агент не нужен. Автотесты проходят в CI; ручной путь проверен на чистом ПК (установка, ngrok) и на ПК разработчика (Tailscale, удаление). Не все AI-клиенты протестированы. См. [Ограничения](#ограничения).
+> **Статус: 0.6.1.** Новое в бете: рой агентов (несколько ИИ-чатов на одной задаче) и субагенты по API. Оба по умолчанию выключены и включаются одним переключателем в **Настройки → Субагенты**. С версии 0.5.0: карточки риска с diff, самозащита и отмена правок агентов в **Настройки → Изменения**. Ручная установка с пошаговым мастером, агент не нужен. Автотесты проходят в CI; ручной путь проверен на чистом ПК (установка, ngrok) и на ПК разработчика (Tailscale, удаление). Не все AI-клиенты протестированы. См. [Ограничения](#ограничения).
 
 ## Зачем это нужно
 

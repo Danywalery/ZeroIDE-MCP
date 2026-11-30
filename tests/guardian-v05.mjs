@@ -419,7 +419,7 @@ async function main() {
     check("G5 read_image is covered by self-protection", ri.isError && /PROTECTED_PATH/.test(ri.text), ri.text);
 
     const si = await s.call("system_info", {});
-    check("G5 system_info reports machine, tools and the ZeroIDE setup", !si.isError && /== Machine ==/.test(si.text) && /== ZeroIDE MCP ==/.test(si.text) && /0\.6\.0/.test(si.text) && si.text.includes(s.project) && /undo history/.test(si.text) && /node: v\d+/.test(si.text), si.text.slice(0, 600));
+    check("G5 system_info reports machine, tools and the ZeroIDE setup", !si.isError && /== Machine ==/.test(si.text) && /== ZeroIDE MCP ==/.test(si.text) && /0\.6\.1/.test(si.text) && si.text.includes(s.project) && /undo history/.test(si.text) && /node: v\d+/.test(si.text), si.text.slice(0, 600));
     check("G5 system_info lists what runs without asking", /run without asking: [^\n]*run_command/.test(si.text), si.text);
 
     const report = path.join(s.project, "report.html");
@@ -452,7 +452,7 @@ async function main() {
     check("G5 annotations: file_ops destructive, read_image/system_info read-only", ann.file_ops.destructiveHint === true && ann.read_image.readOnlyHint === true && ann.system_info.readOnlyHint === true, JSON.stringify([ann.file_ops, ann.read_image, ann.system_info]));
     const instr = (s.initResult && s.initResult.instructions) || "";
     check("G5 server instructions teach file_ops, system_info and open", /file_ops/.test(instr) && /system_info/.test(instr) && /`open`/.test(instr) && /edits\[\]/.test(instr), instr.slice(-400));
-    check("G5 serverInfo reports 0.6.0", s.initResult && s.initResult.serverInfo && s.initResult.serverInfo.version === "0.6.0", JSON.stringify(s.initResult && s.initResult.serverInfo));
+    check("G5 serverInfo reports 0.6.1", s.initResult && s.initResult.serverInfo && s.initResult.serverInfo.version === "0.6.1", JSON.stringify(s.initResult && s.initResult.serverInfo));
     await s.stop();
   }
 
@@ -492,6 +492,31 @@ async function main() {
     try {
       spawn("powershell", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*" + tag + "*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"], { stdio: "ignore", windowsHide: true });
     } catch {}
+    await s.stop();
+  }
+
+  // ---------------------------------------------------------------- G8 standby and agent messages switched off
+  // await_owner and agent_message take the custom (bypass) path; switching them off in
+  // Settings -> Tools must refuse the call at once instead of holding the agent for 5 minutes.
+  {
+    const s = await startServer("g8-standby-off", { permissions: { version: 1, tools: { await_owner: { mode: "deny" }, agent_message: { mode: "deny" } } } });
+    const t0 = Date.now();
+    const w = await s.call("await_owner", { agent: "G8", summary: "done" });
+    const took = Date.now() - t0;
+    check("G8 await_owner switched off is refused at once", w.isError && /TOOL_DENIED/.test(w.text) && took < 5000, took + " ms :: " + w.text.slice(0, 300));
+    const m = await s.call("agent_message", { action: "list_agents" });
+    check("G8 agent_message switched off is refused", m.isError && /TOOL_DENIED/.test(m.text), m.text.slice(0, 300));
+    const tools = await s.list();
+    const ao = tools.find((t) => t.name === "await_owner");
+    check("G8 await_owner description asks to wait only when the owner wants it", !!ao && /ONLY when the PC owner asked/.test(ao.description || ""), ao ? String(ao.description || "").slice(0, 200) : "no tool");
+    await s.stop();
+  }
+  {
+    const s = await startServer("g8-standby-on", { permissions: { version: 1, tools: { await_owner: { mode: "allow" }, agent_message: { mode: "allow" } } } });
+    const w = await s.call("await_owner", { agent: "G8", summary: "done", waitMinutes: 0.1 });
+    check("G8 await_owner switched on still works", !/TOOL_DENIED/.test(w.text), w.text.slice(0, 300));
+    const m = await s.call("agent_message", { action: "list_agents" });
+    check("G8 agent_message switched on still works", !m.isError && !/TOOL_DENIED/.test(m.text), m.text.slice(0, 300));
     await s.stop();
   }
 }
