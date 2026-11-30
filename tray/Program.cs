@@ -248,6 +248,13 @@ internal sealed partial class TrayContext : ApplicationContext
     private int _missedCount;
     private bool _confinementEnabled;
     private string _confinementRoot = "";
+    public bool SwarmActive { get; private set; }
+    public bool SwarmLobbyOpen { get; private set; }
+    public int SwarmOpenSlots { get; private set; }
+    public int SwarmTotalSlots { get; private set; }
+    public int SwarmMembers { get; private set; }
+    public string SwarmTitle { get; private set; } = "";
+    public string SwarmJoinPrompt => I18n.T("Join the task and follow the orchestrator's instructions.", "Присоединись к задаче и выполняй указания оркестратора.");
     private DateTime _blinkUntil = DateTime.MinValue;
     private bool _blinkPhase;
     private string _state = "off";        // off | starting | on | error
@@ -369,6 +376,21 @@ internal sealed partial class TrayContext : ApplicationContext
             _updateTimer.Start();
         }
         Log("tray v0.2.1 started (server off)");
+        string[] bootArgs = Environment.GetCommandLineArgs();
+        int prevAt = Array.IndexOf(bootArgs, "--render-previews");
+        if (prevAt > 0 && prevAt + 1 < bootArgs.Length)
+        {
+            var pTimer = new System.Windows.Forms.Timer { Interval = 250 };
+            pTimer.Tick += (_, _) => { pTimer.Stop(); pTimer.Dispose(); try { RenderAllPreviewsToFiles(bootArgs[prevAt + 1]); } catch (Exception ex) { Log("preview err: " + ex); } ExitTray(); };
+            pTimer.Start();
+            return;
+        }
+        if (Array.IndexOf(bootArgs, "--auto-start") >= 0)
+        {
+            var autoTimer = new System.Windows.Forms.Timer { Interval = 450 };
+            autoTimer.Tick += (_, _) => { autoTimer.Stop(); autoTimer.Dispose(); StartServerFromUi(null); };
+            autoTimer.Start();
+        }
         // --open popup|<settings section> [--open-delay ms]: development aid for screenshots and tests.
         string[] openArgs = Environment.GetCommandLineArgs(); int openAt = Array.IndexOf(openArgs, "--open");
         if (openAt > 0 && openAt + 1 < openArgs.Length)
@@ -2063,6 +2085,15 @@ internal sealed partial class TrayContext : ApplicationContext
                     _confinementRoot = cfEl.TryGetProperty("root", out var cRt) && cRt.ValueKind == JsonValueKind.String
                         ? (cRt.GetString() ?? "")
                         : "";
+                }
+                if (doc.RootElement.TryGetProperty("swarm", out var swEl) && swEl.ValueKind == JsonValueKind.Object)
+                {
+                    SwarmActive = swEl.TryGetProperty("active", out var sa) && sa.ValueKind == JsonValueKind.True;
+                    SwarmLobbyOpen = swEl.TryGetProperty("lobbyOpen", out var sl) && sl.ValueKind == JsonValueKind.True;
+                    SwarmOpenSlots = swEl.TryGetProperty("openSlotsCount", out var so) && so.ValueKind == JsonValueKind.Number ? so.GetInt32() : 0;
+                    SwarmTotalSlots = swEl.TryGetProperty("totalSlotsCount", out var st) && st.ValueKind == JsonValueKind.Number ? st.GetInt32() : 0;
+                    SwarmMembers = swEl.TryGetProperty("membersCount", out var sm) && sm.ValueKind == JsonValueKind.Number ? sm.GetInt32() : 0;
+                    SwarmTitle = swEl.TryGetProperty("title", out var stt) && stt.ValueKind == JsonValueKind.String ? (stt.GetString() ?? "") : "";
                 }
 
                 _serverCrashTimes = 0;

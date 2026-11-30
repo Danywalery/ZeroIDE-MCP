@@ -31,6 +31,11 @@ public sealed class PermissionsConfig
     [JsonPropertyName("confinement")]
     public ConfinementConfig Confinement { get; set; } = new();
 
+    // Modes of the three multi-agent tools before subagents were turned on (see SubagentMode).
+    [JsonPropertyName("modesBeforeSubagents")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? ModesBeforeSubagents { get; set; }
+
     public static Dictionary<string, ToolPermissionEntry> CreateDefaultTools() => new()
     {
         ["read_file"] = new() { Mode = "allow" },
@@ -52,6 +57,8 @@ public sealed class PermissionsConfig
         ["task_status"] = new() { Mode = "allow" },
         ["agent_message"] = new() { Mode = "allow" },
         ["await_owner"] = new() { Mode = "deny" },
+        ["swarm_board"] = new() { Mode = "deny" }, // beta: off until the owner turns the swarm on
+        ["swarm_consult"] = new() { Mode = "ask" },
     };
 }
 
@@ -140,6 +147,7 @@ public static class PermissionsStore
         new("edit_file", "Precise file edits", "Точечная правка файлов", "file_writes", "File writes", "Запись файлов", "Replaces one or several exact text fragments inside a file (reversible via history)", "Заменяет один или несколько фрагментов текста внутри файла (обратимо через историю)", true),
         new("file_ops", "Copy, move, delete & folders", "Операции с файлами и папками", "file_writes", "File writes", "Запись файлов", "Copies, moves, deletes (reversibly to ZeroIDE history) and creates folders without running PowerShell", "Копирует, переносит, удаляет (в историю ZeroIDE с отменой) и создаёт папки без запуска PowerShell", true),
         new("run_command", "Running PowerShell commands", "Выполнение команд PowerShell", "execution", "Execution", "Выполнение", "Runs any PowerShell commands and scripts on your behalf", "Запускает любые команды и скрипты PowerShell от вашего имени", true),
+        new("swarm_consult", "API subagents (beta)", "Субагенты по API (бета)", "execution", "Execution", "Выполнение", "Advice, or a worker with files and PowerShell in the coordinator's folder; the brief goes to the API provider", "Совет или работник с файлами и PowerShell в папке от координатора; текст задания уходит API-провайдеру", true),
         new("audit_log", "Reading the audit log", "Чтение журнала аудита", "journal", "Journal", "Журнал", "Shows the history of tool calls and decisions", "Показывает историю вызовов инструментов и решений", false),
         new("journal_log", "Reading the work journal", "Чтение рабочего журнала", "journal", "Journal", "Журнал", "Reads the agent entries about completed work stages", "Читает записи агента о проделанных этапах работы", false),
         new("journal_entry", "Writing a work outcome to the journal", "Запись итога работы в журнал", "journal", "Journal", "Журнал", "Adds a note about a completed step to journal.jsonl", "Добавляет отметку о завершённом шаге в journal.jsonl", false),
@@ -147,6 +155,7 @@ public static class PermissionsStore
         new("user_message", "Agent message", "Сообщение агента", "journal", "Journal", "Журнал", "Shows the agent's message in the tray (display-only, never asks for approval)", "Показывает сообщение агента в трее (только показ, подтверждения не требует)", false),
         new("task_status", "Current task status", "Статус текущей задачи", "journal", "Journal", "Журнал", "Updates the current task card and progress steps in the tray", "Обновляет карточку текущей задачи и этапы работы в трее", false),
         new("agent_message", "Agent messenger", "Мессенджер агентов", "journal", "Journal", "Журнал", "Lets another connected agent send live messages to an active agent", "Позволяет другому агенту отправлять живые сообщения активному агенту", false),
+        new("swarm_board", "Agent swarm (beta)", "Рой агентов (бета)", "journal", "Journal", "Журнал", "Turns on with subagents. Shared task board, file-lease locks and 45s wakeup channel for multi-chat agent swarms", "Включается вместе с субагентами. Общая доска задач, блокировки файлов и канал пробуждения (пульсы 45 с) для роя разных ИИ-чатов", false),
         new("await_owner", "Keep agent connected (5 min)", "Не разрывать связь агента (5 мин)", "journal", "Journal", "Журнал", "Keeps the agent's MCP connection open for 5 min after finishing work so you can test the result on your PC and send quick follow-up tweaks directly from the tray chat in the same context", "Позволяет не разрывать соединение агента с MCP на 5 минут после завершения задачи — удобно, чтобы проверить результат на ПК и сразу отправить правки из трея в тот же контекст, не возвращаясь в чат", false),
     };
 
@@ -322,15 +331,22 @@ public static class PermissionsStore
         if (save) Save(cfg);
     }
 
+    // Tools with their own on/off switch (standby, beta swarm): presets never change them.
+    private static bool IsPresetExempt(string name) => name is "await_owner" or "swarm_board" or "swarm_consult";
+
     public static void ApplyPreset(PermissionsConfig cfg, string preset)
     {
         cfg.Tools ??= PermissionsConfig.CreateDefaultTools();
-        string prevAwait = cfg.Tools.TryGetValue("await_owner", out var ae) && !string.IsNullOrWhiteSpace(ae.Mode) ? ae.Mode : "deny";
+        var defaults = PermissionsConfig.CreateDefaultTools();
         foreach (var t in AllTools)
         {
-            string mode = t.Name == "await_owner"
-                ? prevAwait
-                : preset switch
+            if (IsPresetExempt(t.Name))
+            {
+                if (!cfg.Tools.TryGetValue(t.Name, out var cur) || string.IsNullOrWhiteSpace(cur.Mode))
+                    cfg.Tools[t.Name] = new ToolPermissionEntry { Mode = defaults.TryGetValue(t.Name, out var def) && !string.IsNullOrWhiteSpace(def.Mode) ? def.Mode : "deny" };
+                continue;
+            }
+            string mode = preset switch
                 {
                     "cautious" => (t.IsMutating || t.Name == "journal_entry") ? "ask" : "allow",
                     "trusting" => t.Name == "run_command" ? "ask" : "allow",
@@ -346,7 +362,7 @@ public static class PermissionsStore
         bool allReadAllow = true;
         foreach (var t in AllTools)
         {
-            if (t.Name == "await_owner") continue;
+            if (IsPresetExempt(t.Name)) continue;
             if (!t.IsMutating && t.Name != "journal_entry" && GetToolMode(cfg, t.Name) != "allow")
                 allReadAllow = false;
         }

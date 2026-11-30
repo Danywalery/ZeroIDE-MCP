@@ -24,12 +24,70 @@ internal static partial class TrayUiTests
         var temp = Path.Combine(Path.GetTempPath(), "zeroide-tray-ui-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(temp);
         if (args.Length > 0) { captures = Path.GetFullPath(args[0]); Directory.CreateDirectory(captures); }
         string lang = I18n.CurrentLanguage; I18n.CurrentLanguage = "ru";
-        try { OldDesign(); Logo(); Panel(temp); GuardianCards(); ChangesFlow(temp); SettingsChanges(temp); UpdaterFlow(temp); Console.WriteLine("TOTAL TRAY UI: " + names.Count + " passed"); return 0; }
+        try { OldDesign(); Logo(); Panel(temp); GuardianCards(); ChangesFlow(temp); SettingsChanges(temp); UpdaterFlow(temp); Rooms(temp); Console.WriteLine("TOTAL TRAY UI: " + names.Count + " passed"); return 0; }
         catch (Exception e) { Console.Error.WriteLine("FAIL  " + e); return 1; }
         finally { I18n.CurrentLanguage = lang; try { Directory.Delete(temp, true); } catch (IOException) { } }
     }
 
     /// <summary>A TrayContext with fields only: lists and strings are empty, config points into the temp folder.</summary>
+    // Subagent mode (one switch) and the compact, foldable rooms card in the tray panel.
+    static void Rooms(string temp)
+    {
+        var perms = new PermissionsConfig();
+        PermissionsStore.SetToolMode(perms, "await_owner", "deny");
+        SubagentMode.Apply(perms);
+        Check(SubagentMode.Tools.All(t => PermissionsStore.GetToolMode(perms, t) == "allow"), "turning subagents on allows the messenger, swarm board and standby");
+        SubagentMode.Apply(perms);
+        SubagentMode.Restore(perms);
+        Check(PermissionsStore.GetToolMode(perms, "swarm_board") == "deny" && PermissionsStore.GetToolMode(perms, "await_owner") == "deny"
+            && PermissionsStore.GetToolMode(perms, "agent_message") == "allow" && perms.ModesBeforeSubagents == null, "turning subagents off restores the previous modes");
+        Check(SubagentMode.IsRequired("swarm_consult") && SubagentMode.IsRequired("await_owner") && SubagentMode.IsRequired("agent_message") && !SubagentMode.IsRequired("run_command"), "messenger, swarm board, standby and API subagents count as required for subagents");
+        PermissionsStore.SetToolMode(perms, "swarm_consult", "deny");
+        SubagentMode.Apply(perms);
+        Check(PermissionsStore.GetToolMode(perms, "swarm_consult") == "ask", "turning subagents on lifts an outright off on API subagents to approval mode");
+        SubagentMode.Restore(perms);
+        Check(PermissionsStore.GetToolMode(perms, "swarm_consult") == "deny", "turning subagents off puts API subagents back off");
+        Check(SubagentGuide.Sections.Take(4).All(s => s.title.Contains("ро", StringComparison.OrdinalIgnoreCase) || s.title.Contains("видно", StringComparison.OrdinalIgnoreCase)) && SubagentGuide.Sections.Length >= 14, "the guide explains the agent swarm before the subagent sections");
+
+        string root = Path.Combine(temp, "rooms"), logs = Path.Combine(root, "logs"); Directory.CreateDirectory(logs);
+        var rooms = new List<object> { new { swarmId = "sw-live", title = "Лендинг для курса", status = "active", updatedAt = "2026-11-30T00:10:00Z", coordinatorKey = "lead",
+            members = new Dictionary<string, object> { ["lead"] = new { roleKey = "lead", displayName = "Claude", status = "working" }, ["backend"] = new { roleKey = "backend", displayName = "GPT", status = "waiting" } },
+            slots = new Dictionary<string, object> { ["frontend"] = new { roleKey = "frontend", claimedBySession = "" } } } };
+        for (int i = 1; i <= 12; i++) rooms.Add(new { swarmId = "sw-old-" + i, title = "Проверка " + i, status = "finished", updatedAt = "2026-11-" + (10 + i) + "T10:00:00Z", coordinatorKey = "lead",
+            members = new Dictionary<string, object> { ["lead"] = new { roleKey = "lead", displayName = "", status = "stopped" } }, slots = new Dictionary<string, object>() });
+        File.WriteAllText(Path.Combine(logs, "swarm-rooms.json"), System.Text.Json.JsonSerializer.Serialize(new { rooms }));
+        var form = typeof(TrayPopupForm);
+        void View(bool? open, bool finished, string? room)
+        {
+            form.GetField("roomsOpenPref", BindingFlags.Static | BindingFlags.NonPublic)!.SetValue(null, open);
+            form.GetField("showFinished", BindingFlags.Static | BindingFlags.NonPublic)!.SetValue(null, finished);
+            form.GetField("openRoom", BindingFlags.Static | BindingFlags.NonPublic)!.SetValue(null, room);
+        }
+        float Render(string name)
+        {
+            using var p = new TrayPopupForm(FakeTray(root), "panel");
+            string f = Path.Combine(temp, name + ".png");
+            p.RenderToBitmapFile(f);
+            using (var b = new Bitmap(f)) Save(b, name);
+            return p.RoomBlockHeight;
+        }
+        bool was = AdviserSwitch.Enabled;
+        AdviserSwitch.Set(true);
+        try
+        {
+            View(null, false, null);
+            float compact = Render("tray-panel-rooms-ru");
+            Check(compact <= 130f, $"rooms card stays compact with 1 active + 12 finished rooms ({compact}px)");
+            View(null, true, "sw-live");
+            float full = Render("tray-panel-rooms-open-ru");
+            Check(full > compact, "room members and finished rooms unfold on click");
+            View(false, false, null);
+            float folded = Render("tray-panel-rooms-folded-ru");
+            Check(folded <= 52f, $"rooms card folds into one line ({folded}px)");
+        }
+        finally { AdviserSwitch.Set(was); View(null, false, null); }
+    }
+
     internal static TrayContext FakeTray(string root)
     {
         var ctx = (TrayContext)RuntimeHelpers.GetUninitializedObject(typeof(TrayContext));
@@ -95,12 +153,15 @@ internal static partial class TrayUiTests
         Check(Near(bmp.GetPixel((int)(31 * s), (int)(20 * s)), Color.FromArgb(0x82, 0xEB, 0xC8)), "panel header shows the logo in place of the hexagon");
         Save(bmp, "tray-panel-message-ru");
         Check(PermissionsConfig.CreateDefaultTools()["await_owner"].Mode == "deny", "await_owner (5 min standby) is disabled by default");
+        Check(PermissionsConfig.CreateDefaultTools()["swarm_board"].Mode == "deny", "agent swarm (beta) is off by default");
         Check(PermissionsStore.DetectActivePreset(new PermissionsConfig()) == "balanced", "default permissions still match balanced preset with await_owner disabled");
-        Check(PermissionsStore.AllTools.Count == 19
+        Check(PermissionsStore.AllTools.Count == 21
             && PermissionsStore.AllTools.Any(t => t.Name == "read_image")
             && PermissionsStore.AllTools.Any(t => t.Name == "file_ops")
             && PermissionsStore.AllTools.Any(t => t.Name == "system_info")
-            && PermissionsStore.AllTools.Any(t => t.Name == "task_status"), "all 19 server tools including read_image, file_ops and system_info appear in Settings");
+            && PermissionsStore.AllTools.Any(t => t.Name == "task_status")
+            && PermissionsStore.AllTools.Any(t => t.Name == "swarm_board")
+            && PermissionsStore.AllTools.Any(t => t.Name == "swarm_consult"), "all 21 server tools including read_image, file_ops, system_info, swarm_board and swarm_consult appear in Settings");
         Check(PermissionsConfig.CreateDefaultTools()["read_image"].Mode == "ask", "read_image defaults to ask in tray permissions");
         Check(PermissionsStore.AllTools.Any(t => t.Name == "await_owner" && t.RawDescriptionRu.Contains("не разрывать соединение", StringComparison.OrdinalIgnoreCase)), "await_owner description explains keeping MCP connected");
         Check(!panel.CurrentTipsForTest.Any(t => t.Tip.Contains("Удержание связи", StringComparison.OrdinalIgnoreCase)), "5-min pill and its tooltip are absent when await_owner is disabled");
@@ -229,6 +290,24 @@ internal static partial class TrayUiTests
             Save(nb, "settings-notifications-ru");
             Check(nb.Width >= 800 && nb.Height >= 600, "Settings -> Notifications renders with Telegram alerts section");
         }
+        using (var subForm = new SettingsForm(ctx, "subagents"))
+        {
+            foreach (var subLang in new[] { "ru", "en" })
+            {
+                I18n.CurrentLanguage = subLang;
+                string subFile = Path.Combine(temp, $"settings-subagents-{subLang}.png");
+                subForm.RenderPreviewToFile(subFile, "subagents");
+                using var subBmp = new Bitmap(subFile);
+                Save(subBmp, $"settings-subagents-{subLang}");
+                Check(subBmp.Width >= 800 && subBmp.Height >= 600, $"Settings -> Subagents renders with the beta badge and trial notice ({subLang})");
+            }
+            I18n.CurrentLanguage = "ru";
+            Check(BetaBadge.Strip("Рой агентов (бета)", out var plainBeta) && plainBeta == "Рой агентов" && !BetaBadge.Strip("Журнал", out _), "beta tool titles lose the text suffix and get the badge");
+            string toolsEnd = Path.Combine(temp, "settings-tools-end-ru.png");
+            subForm.RenderPreviewToFile(toolsEnd, "tools", 100000);
+            using var toolsBmp = new Bitmap(toolsEnd);
+            Save(toolsBmp, "settings-tools-end-ru");
+        }
         using (var tgDlg = new TelegramSettingsDialog(tgNotifier))
         {
             string dlgFile = Path.Combine(temp, "telegram-dialog-ru.png");
@@ -336,7 +415,7 @@ internal static partial class TrayUiTests
 
         // SemVer comparison
         Check(AppUpdater.IsNewerVersion("v0.5.1", "0.5.0")
-            && AppUpdater.IsNewerVersion("0.6.0", "0.5.0")
+            && AppUpdater.IsNewerVersion("0.7.0", "0.5.0")
             && AppUpdater.IsNewerVersion("0.5.0", "0.5.0-rc.1")
             && !AppUpdater.IsNewerVersion("0.5.0", "0.5.0")
             && !AppUpdater.IsNewerVersion("0.4.9", "0.5.0")
@@ -344,9 +423,9 @@ internal static partial class TrayUiTests
             "SemVer comparator handles tags, patch/minor bumps and prereleases");
 
         // Download URL allow-list
-        Check(AppUpdater.IsTrustedDownloadUrl("https://github.com/Danywalery/ZeroIDE-MCP/releases/download/v0.6.0/zeroide-mcp.zip")
+        Check(AppUpdater.IsTrustedDownloadUrl("https://github.com/Danywalery/ZeroIDE-MCP/releases/download/v0.7.0/zeroide-mcp.zip")
             && AppUpdater.IsTrustedDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/123")
-            && !AppUpdater.IsTrustedDownloadUrl("http://github.com/Danywalery/ZeroIDE-MCP/releases/download/v0.6.0/zeroide-mcp.zip")
+            && !AppUpdater.IsTrustedDownloadUrl("http://github.com/Danywalery/ZeroIDE-MCP/releases/download/v0.7.0/zeroide-mcp.zip")
             && !AppUpdater.IsTrustedDownloadUrl("https://github.com.evil.example/zeroide-mcp.zip")
             && !AppUpdater.IsTrustedDownloadUrl("https://evil.example/zeroide-mcp.zip"),
             "only HTTPS GitHub release domains are trusted for update downloads");
@@ -354,26 +433,26 @@ internal static partial class TrayUiTests
         // GitHub release JSON parsing
         string relJson = """
         {
-          "tag_name": "v0.6.0",
-          "name": "ZeroIDE MCP v0.6.0",
+          "tag_name": "v0.7.0",
+          "name": "ZeroIDE MCP v0.7.0",
           "draft": false,
           "prerelease": false,
-          "html_url": "https://github.com/Danywalery/ZeroIDE-MCP/releases/tag/v0.6.0",
+          "html_url": "https://github.com/Danywalery/ZeroIDE-MCP/releases/tag/v0.7.0",
           "published_at": "2026-11-20T00:00:00Z",
           "body": "## What's new\n- Redesigned diff viewer and one-click updates\n",
           "assets": [
-            { "name": "zeroide-mcp.zip", "browser_download_url": "https://github.com/Danywalery/ZeroIDE-MCP/releases/download/v0.6.0/zeroide-mcp.zip" },
-            { "name": "zeroide-mcp.zip.sha256", "browser_download_url": "https://github.com/Danywalery/ZeroIDE-MCP/releases/download/v0.6.0/zeroide-mcp.zip.sha256" }
+            { "name": "zeroide-mcp.zip", "browser_download_url": "https://github.com/Danywalery/ZeroIDE-MCP/releases/download/v0.7.0/zeroide-mcp.zip" },
+            { "name": "zeroide-mcp.zip.sha256", "browser_download_url": "https://github.com/Danywalery/ZeroIDE-MCP/releases/download/v0.7.0/zeroide-mcp.zip.sha256" }
           ]
         }
         """;
         var parsed = AppUpdater.ParseReleaseJson(relJson);
-        Check(parsed != null && parsed.Tag == "v0.6.0" && parsed.Version == "0.6.0"
+        Check(parsed != null && parsed.Tag == "v0.7.0" && parsed.Version == "0.7.0"
             && parsed.ZipUrl.EndsWith("/zeroide-mcp.zip") && parsed.Sha256Url.EndsWith(".sha256")
             && parsed.NotesSummary.Contains("Redesigned diff viewer") && parsed.ReleaseNotes.Contains("What's new"),
             "GitHub release JSON parses tag, assets, release notes and prefers non-heading summary");
-        Check(AppUpdater.ParseReleaseJson("{\"tag_name\":\"v0.6.0\",\"draft\":true}") == null
-            && AppUpdater.ParseReleaseJson("{\"tag_name\":\"v0.6.0-rc.1\",\"prerelease\":true}") == null,
+        Check(AppUpdater.ParseReleaseJson("{\"tag_name\":\"v0.7.0\",\"draft\":true}") == null
+            && AppUpdater.ParseReleaseJson("{\"tag_name\":\"v0.7.0-rc.1\",\"prerelease\":true}") == null,
             "draft and prerelease payloads are ignored");
 
         I18n.CurrentLanguage = "ru";
@@ -465,17 +544,17 @@ internal static partial class TrayUiTests
             UpdateStage.Available,
             AppUpdater.CurrentVersion,
             new ReleaseAssetInfo(
-                "v0.6.0",
-                "0.6.0",
-                "ZeroIDE MCP v0.6.0",
-                "https://github.com/Danywalery/ZeroIDE-MCP/releases/tag/v0.6.0",
-                "https://github.com/Danywalery/ZeroIDE-MCP/releases/download/v0.6.0/zeroide-mcp.zip",
-                "https://github.com/Danywalery/ZeroIDE-MCP/releases/download/v0.6.0/zeroide-mcp.zip.sha256",
+                "v0.7.0",
+                "0.7.0",
+                "ZeroIDE MCP v0.7.0",
+                "https://github.com/Danywalery/ZeroIDE-MCP/releases/tag/v0.7.0",
+                "https://github.com/Danywalery/ZeroIDE-MCP/releases/download/v0.7.0/zeroide-mcp.zip",
+                "https://github.com/Danywalery/ZeroIDE-MCP/releases/download/v0.7.0/zeroide-mcp.zip.sha256",
                 "2026-11-20T00:00:00Z",
                 "Новое окно сравнения файлов, уведомления в Telegram и автопроверка обновлений",
                 demoSnap.Latest!.ReleaseNotes),
             0,
-            "Доступна версия 0.6.0.",
+            "Доступна версия 0.7.0.",
             DateTimeOffset.Now,
             "",
             false));

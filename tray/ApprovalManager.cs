@@ -471,6 +471,21 @@ internal sealed class ApprovalControlServer : IDisposable
                     var (code, result) = await _onConnection(method, path, bodyJson);
                     await WriteJsonResponseAsync(stream, code, result, ct); return;
                 }
+                // API workers: one model turn with tools. The tool loop runs in the MCP server.
+                if (method == "POST" && path == "/subagents/step")
+                {
+                    if (contentLength > 4 * 1024 * 1024) { await WriteJsonResponseAsync(stream, 400, "{}", ct); return; }
+                    var stepReply = await SwarmAdvisers.StepAsync(bodyJson, ct);
+                    await WriteJsonResponseAsync(stream, 200, stepReply, ct);
+                    return;
+                }
+                if (method == "POST" && path == "/subagents/consult")
+                {
+                    if (contentLength > 65536) { await WriteJsonResponseAsync(stream, 400, "{}", ct); return; }
+                    var reply = await SwarmAdvisers.HandleAsync(bodyJson, ct, _uiCtx);
+                    await WriteJsonResponseAsync(stream, 200, reply, ct);
+                    return;
+                }
                 if (method == "GET" && path == "/debug/state")
                 {
                     string st = "{}";

@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.6.0 — 2026-11-30
+
+The agent swarm and API subagents arrive as a beta. Both are **off by default** and turn on together with one switch in **Settings → Subagents**.
+
+### Added: agent swarm (beta, off by default)
+
+- **Several AI chats on one task.** One chat becomes the coordinator: it opens a swarm and hands out roles. The other chats join with the phrase “Join the task and follow the orchestrator's instructions” (shown in the interface language) and take a free seat by themselves.
+- **Inside a swarm:** a shared message feed; waiting for your turn with a check every 45 seconds; file and folder locks per role, so one member never overwrites another member's work; closing the swarm, after which every chat goes back to normal mode.
+- **Chats do not get in each other's way.** Outside a swarm every chat works on its own; other chats neither see the swarm nor get invitations. A member's seat is bound to its access token and agent name, so a role survives even for chats that reconnect on every action (ClickUp, for example).
+- **Turning it on.** The swarm is off on a new installation and after updating from 0.5.0. The swarm and subagents turn on with one switch in **Settings → Subagents**. ZeroIDE warns first that three tools (**Agent messenger**, **Agent swarm** and **Keep agent connected (5 min)**) will be set to **Allowed**, so chats in a swarm can message each other and wait for a job without extra approvals; turning subagents off restores their previous modes. The same section shows the swarm state (recruiting or at work) and has a **Copy join phrase** button.
+- **Hard to break by accident.** Switching off a tool the mode cannot work without (agent messenger, swarm board, keep agent connected or API subagents) while subagents are on shows a warning and, once you agree, turns subagents off. If **API subagents** were off before subagents were turned on, they go back to asking for approval.
+- An agent that calls a switched-off swarm gets a clear refusal (`SWARM_BETA_OFF`) and carries on alone.
+
+### Added: API subagents (beta, off by default)
+
+- **Helpers from external models.** The swarm coordinator can hand part of the work to another model through an OpenAI-compatible service (a Base URL and a key). Simple tasks can go to a fast, cheap model while the hard ones stay with the main model.
+- **Two modes.** **Adviser:** a quick question or a review of a plan or a text. **Worker:** the model does the job itself, but only inside the one folder the coordinator assigned and with the chosen rights: read only, read and files, or files and PowerShell. Up to 40 steps; the coordinator can check progress or stop the work.
+- **A worker is controlled like a regular agent:** permissions, approval cards, risk assessment, the action log and change history with undo. The report lists only the files the worker changed itself, and says so honestly if a service limit cut the model's answer short.
+- **New Settings → Subagents section with a ✦ BETA badge** and a permanent **Trial feature** notice (the tool is just being introduced and may behave unpredictably). Inside: one switch for subagents and the swarm; services added one by one or as a list (up to 128 lines); allowed models; requests per minute and per hour for each service plus a shared hourly answer limit; a built-in guide that also explains the swarm step by step, and a short three-step “how the swarm works” card under the swarm status.
+- **Service failures do not break the work.** A service that rejects its key is set aside for a while; if one model fails, the task moves to the next suitable one. Up to 8 attempts in total and no extra charges: the switch happens only on a refusal, before an answer exists.
+- **Subagent access to the PC** is set separately: **Deny**, **With approval** or **Always allow**. A subagent can get only system info, a note the owner published or a PowerShell script the owner approved in advance, and only when ZeroIDE's general rules allow it. Paths, commands and links coming from the model itself are never run.
+- **Keys stay protected.** Subagent keys and settings are encrypted with Windows' built-in protection (DPAPI), and agents cannot read these files.
+- **Compact “Subagent rooms” block in the tray panel.** Visible only while subagents are on; it folds into one line with a summary (for example “1 in progress · 12 finished”). Active rooms are short rows and a click shows who is in a room; finished rooms fold into one line and can be hidden one by one (×) or all at once.
+- Every subagent call asks for approval by default.
+
+### Added: other
+
+- **One-time image links.** Screenshots and image viewing on an agent's request can return a protected link instead of the picture: it opens once and lives about 90 seconds (`MCP_VIEW_LINK_TTL_SEC`, 10 to 600 seconds). Meant for chats that cannot show images but can open a page. The picture is kept in memory only; screenshot approval works as before.
+- **Cyrillic text no longer breaks in Windows PowerShell 5.1.** The PowerShell built into Windows used to turn Cyrillic text from some files into gibberish; such files are now read correctly. Files in the legacy Windows encoding and files with an explicit encoding are read as before; PowerShell 7 is not affected.
+
+### Changed & fixed
+
+- **Chats reconnect without an error.** When a chat (Notion or ClickUp, for example) connects with an old registration ZeroIDE no longer has, the usual access card appears instead of an error. The new registration is saved only after the owner approves it, and the redirect address and sign-in protection are checked first.
+- **Messages between agents.** An agent no longer gets its own message back. Only the tray can sign with the owner's name. A message “to all” is delivered once, to the next other agent.
+- **Risk assessment** now checks a command even when it comes in another request field (`input`, `initialCommand`).
+- **`run_command` no longer hangs on a leftover process.** When a command starts a process that inherits its output (a dev server, a headless browser, `Start-Process -NoNewWindow`), the call ends about 2.5 seconds after PowerShell exits and notes that the process still holds the output. Before, the call waited for that process even past the timeout, and the tray icon kept blinking.
+- **Permission presets no longer touch the swarm, subagents or standby:** they have their own switch, so applying a preset neither turns them on nor off.
+- **21 MCP tools (was 19):** new `swarm_board` and `swarm_consult`, both beta.
+
 ## 0.5.0 — 2026-11-20
 
 ### Added: safer agent work & undo

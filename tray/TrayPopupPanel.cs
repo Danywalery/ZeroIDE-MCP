@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 namespace ZeroIDE.Mcp;
 
-internal sealed class TrayPopupForm : Form
+internal sealed partial class TrayPopupForm : Form
 {
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -52,6 +52,7 @@ internal sealed class TrayPopupForm : Form
     {
         _motionTimer = new UiFrameTimer(this);
         _ctx = ctx;
+        RefreshRooms();
         _mode = mode == "mini" ? "mini" : "panel";
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -70,7 +71,7 @@ internal sealed class TrayPopupForm : Form
         var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
         Location = new Point(Math.Clamp(Cursor.Position.X - Width / 2, wa.Left + 8, Math.Max(wa.Left + 8, wa.Right - Width - 12)), wa.Bottom - Height - 10);
         Deactivate += (_, _) => { try { Close(); } catch { } };
-        _refreshTimer.Tick += (_, _) => { if (_mode == "panel") ReflowPanel(); Invalidate(); };
+        _refreshTimer.Tick += (_, _) => { if (_mode == "panel") { RefreshRooms(); ReflowPanel(); } Invalidate(); };
         _refreshTimer.Start();
         if (_mode == "panel") {
             _motionTimer.Tick += (_, _) => {
@@ -131,12 +132,15 @@ internal sealed class TrayPopupForm : Form
             return Math.Max(46f, h + 6f);
         }
     }
+    internal float RoomBlockHeight => AdviserSwitch.Enabled ? RoomsHeight+12f : 0f;
+    internal float DrawRoomBlock(Graphics g,float y){if(!AdviserSwitch.Enabled)return y;DrawRooms(g,new RectangleF(14,y,PanelWidth-28,RoomsHeight));return y+RoomsHeight+12;}
     private float BodyHeight()
     {
         float h = 70f + (_statusExpanded ? 52f : 0f);
         if (!string.IsNullOrEmpty(_ctx.UserMessageText)) h += MessageHeight + 12f;
         if (_ctx.ConfinementEnabled) h += 42f;
         if (_recentExpanded) return h + 12f + 38f + 12f + Math.Max(100f, Math.Min(RecentCalls.Count, 9) * 70f);
+        h += RoomBlockHeight;
         h += 12f + TaskCardBaseHeight;
         h += 12f + ComposerCardHeight;
         if (TaskBlockVisible) h += 12f + 120f;
@@ -431,6 +435,8 @@ internal sealed class TrayPopupForm : Form
         if (_recentExpanded) DrawHistory(g, y);
         else
         {
+            y = DrawRoomBlock(g,y);
+            // Room renderer returned the next vertical position.
             DrawTaskCard(g, new RectangleF(14, y, PanelWidth - 28, TaskCardBaseHeight));
             y += TaskCardBaseHeight + 12;
             DrawComposerCard(g, new RectangleF(14, y, PanelWidth - 28, ComposerCardHeight));

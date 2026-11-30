@@ -8,13 +8,13 @@
   <a href="https://github.com/Danywalery/ZeroIDE-MCP/releases/latest/download/zeroide-mcp.zip"><img src="docs/media/buttons/download-en.svg" height="36" alt="Download zeroide-mcp.zip"></a>&nbsp;&nbsp;<a href="https://danywalery.github.io/zeroide-mcp-site/"><img src="docs/media/buttons/website-en.svg" height="36" alt="ZeroIDE MCP Website"></a>&nbsp;&nbsp;<a href="https://danywalery.github.io/zeroide-mcp-site/#live"><img src="docs/media/buttons/demo-en.svg" height="36" alt="Live Demo in Browser"></a>&nbsp;&nbsp;<a href="https://github.com/Danywalery/ZeroIDE-MCP/releases/latest"><img src="docs/media/buttons/release-en.svg" height="36" alt="Releases"></a>&nbsp;&nbsp;<a href="https://t.me/danywalery"><img src="docs/media/buttons/telegram.svg" height="36" alt="Telegram @danywalery"></a>
 </p>
 
-[v0.5.0](https://github.com/Danywalery/ZeroIDE-MCP/releases/latest) · [Install](#install) · [Connections](CONNECTIONS.md) · [Security](SECURITY.md) · [Telegram @danywalery](https://t.me/danywalery) · [Русская версия](README.ru.md)
+[v0.6.0](https://github.com/Danywalery/ZeroIDE-MCP/releases/latest) · [Install](#install) · [Connections](CONNECTIONS.md) · [Security](SECURITY.md) · [Telegram @danywalery](https://t.me/danywalery) · [Русская версия](README.ru.md)
 
 </div>
 
 ZeroIDE MCP is an [MCP](https://modelcontextprotocol.io) server with a Windows tray app. Any AI client that supports MCP (Claude, ChatGPT, Cursor, Codex, Notion and others) gets tools to run PowerShell commands and work with files on this PC. The server is off by default: you switch it on in the tray for as long as you need it, approve sensitive actions and see every call in the audit log.
 
-> **Status: 0.5.0.** Safer agent work: risk cards with a diff, self-protection and undo of agent changes in **Settings → Changes**. Manual installation with a step-by-step wizard, no agent needed. The automated suites pass in CI; the manual path was tested on a clean PC (install, ngrok) and on a development PC (Tailscale, uninstall). Not all AI clients have been tested. See [Known limits](#known-limits).
+> **Status: 0.6.0.** New in beta: the agent swarm (several AI chats on one task) and API subagents, both off by default and turned on with one switch in **Settings → Subagents**. Since 0.5.0: risk cards with a diff, self-protection and undo of agent changes in **Settings → Changes**. Manual installation with a step-by-step wizard, no agent needed. The automated suites pass in CI; the manual path was tested on a clean PC (install, ngrok) and on a development PC (Tailscale, uninstall). Not all AI clients have been tested. See [Known limits](#known-limits).
 
 ## Demo
 
@@ -30,11 +30,12 @@ https://github.com/user-attachments/assets/525d61c6-c8bc-4902-a694-90eb2ba04891
 
 Each PC keeps its own approvals, tokens and audit log: a token for one PC does not work on another.
 
-![19 MCP tools: commands, files, screen, images, messages, PC info, records](docs/media/tools.png)
+![21 MCP tools: commands, files, screen, images, messages, PC info, records, agent swarm](docs/media/tools.png)
 
 ## Features
 
-- **19 MCP tools:** PowerShell commands (including background jobs and their output), files (read, write, edit, list, search, copy, move, delete), images, system info, task status, messages to the owner with an **Open** button, screenshots, the audit log and an agent journal.
+- **21 MCP tools:** PowerShell commands (including background jobs and their output), files (read, write, edit, list, search, copy, move, delete), images, system info, task status, messages to the owner with an **Open** button, messages between agents, an optional 5-minute standby (`await_owner`), screenshots, the audit log, an agent journal and the agent swarm tools (beta).
+- **Agent swarm and API subagents (beta, off by default).** Several AI chats can share one task: one becomes the coordinator, the others join with a short phrase and take roles, with a shared task board and file locks so nobody overwrites another chat's work. The coordinator can also hand work to external models over an OpenAI-compatible API: as an adviser, or as a worker inside one project folder under your usual approvals. One switch in **Settings → Subagents** turns it all on; it is a trial feature and may behave unpredictably.
 - **Off by default.** The server listens on 127.0.0.1 only and runs only while it is switched on in the tray. Switching it off or exiting the tray closes access through the app.
 - **Approvals.** By default reading is allowed, while writing or editing files and running commands wait for your confirmation in the tray.
 - **Risk cards.** Every command and file change is rated low, medium, high or critical; the approval card explains the risk in plain words and shows the diff of a file change. A critical call defaults to **Deny** and can only be allowed once.
@@ -93,7 +94,8 @@ The repository holds source only; releases are built by GitHub Actions. To build
 ## Known limits
 
 - The release package and the tray app are not code-signed yet, so Windows SmartScreen may warn.
-- The tray targets .NET 8, whose Microsoft support ends on 10 November 2026. A move to a newer .NET is planned.
+- The agent swarm and API subagents are a beta: they are just being introduced and may behave unpredictably.
+- The tray targets .NET 8, whose Microsoft support ended on 10 November 2026. A move to a newer .NET is planned.
 - Not yet fully tested: installation and onboarding across all scenarios and AI clients; recovery after a reboot or crash; public access through Cloudflare or Tailscale Funnel.
 - Tailscale has no built-in helper in the tray yet: an agent sets it up by hand using the general connection steps in [docs/AGENT_CONNECTIONS.md](docs/AGENT_CONNECTIONS.md). Access over a tailnet address was checked during development.
 - Request limits count per client address as the server sees it. Behind a tunnel all remote traffic shares one address.

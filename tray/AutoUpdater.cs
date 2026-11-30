@@ -96,7 +96,7 @@ internal sealed class AppUpdater : IDisposable
 
     private static readonly Regex Sha256Re = new(@"\b([0-9a-fA-F]{64})\b", RegexOptions.Compiled);
 
-    public const string FallbackVersion = "0.5.0";
+    public const string FallbackVersion = "0.6.0";
     public static string CurrentVersion { get; } = DetectCurrentVersion();
     public static string ShortVersionLabel => "v" + CurrentVersion;
 

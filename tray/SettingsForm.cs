@@ -40,6 +40,7 @@ internal sealed partial class SettingsForm : Form
     private readonly ToolTip _toolTip = new();
     private string? _lastHoveredTip;
     private string _tgFeedback = "";
+    private DateTime _swarmPromptCopiedAt = DateTime.MinValue;
     internal Func<bool>? ConfirmDisableCriticalForTests = null;
 
     private List<ActiveGrantItem> _activeGrants = new();
@@ -84,7 +85,7 @@ internal sealed partial class SettingsForm : Form
         base.Dispose(disposing);
     }
 
-    private sealed record NavItem(string Id, string TitleEn, string TitleRu, Color BadgeColor, string IconKind)
+    private sealed record NavItem(string Id, string TitleEn, string TitleRu, Color BadgeColor, string IconKind, bool Beta = false)
     {
         public string Title => I18n.IsRu ? TitleRu : TitleEn;
     }
@@ -94,6 +95,7 @@ internal sealed partial class SettingsForm : Form
         new("home", "Home", "Главная", Theme.Accent, "home"),
         new("general", "General", "Основные", Theme.TextTertiary, "gear"),
         new("tools", "Tools and permissions", "Инструменты и права", Theme.Accent, "sliders"),
+        new("subagents", "Subagents", "Субагенты", Theme.Info, "user", Beta: true),
         new("access", "Access", "Доступ", Theme.Success, "user"),
         new("approvals", "Approvals", "Подтверждения", Theme.Warning, "shieldcheck"),
         new("notifications", "Notifications", "Уведомления", Theme.Danger, "bell"),
@@ -367,7 +369,9 @@ internal sealed partial class SettingsForm : Form
             Theme.DrawIcon(g, GlyphToIcon(item.IconKind), new RectangleF(24, y + 11, 18, 18), selected ? Theme.AccentText : Theme.TextTertiary, 1.7f);
             bool showUpdateDot = item.Id == "about" && _ctx.Updater.State.HasUpdate;
             float labelW = showUpdateDot ? SidebarWidth - 96 : SidebarWidth - 72;
-            Theme.DrawText(g, item.Title, UiFont(10.125f, selected), selected ? ColTextPrimary : ColTextSecondary, new RectangleF(54, y, labelW, 40));
+            var navFont = UiFont(10.125f, selected);
+            Theme.DrawText(g, item.Title, navFont, selected ? ColTextPrimary : ColTextSecondary, new RectangleF(54, y, labelW, 40));
+            if (item.Beta) BetaBadge.Draw(g, 54f + Theme.MeasureText(g, item.Title, navFont).Width + 8f, y + 20f, 19f);
             if (showUpdateDot)
                 Theme.DrawStatusDot(g, new PointF(SidebarWidth - 26f, y + 20f), 4f, ColBlue, halo: true);
             string id = item.Id;
@@ -457,7 +461,18 @@ internal sealed partial class SettingsForm : Form
         // Top Header Bar (fixed above scroll)
         var navItem = NavItems.FirstOrDefault(n => n.Id == _activeSection) ?? NavItems[0];
         string? subtitle = SectionSubtitle(_activeSection);
-        Theme.DrawText(g, navItem.Title, PanelTypography.Get(23f, true), ColTextPrimary, new RectangleF(contentX - 1f, subtitle == null ? 74f : 66f, contentW, 34f), StringAlignment.Near, StringAlignment.Center);
+        var pageTitleFont = PanelTypography.Get(23f, true);
+        float pageTitleTop = subtitle == null ? 74f : 66f;
+        Theme.DrawText(g, navItem.Title, pageTitleFont, ColTextPrimary, new RectangleF(contentX - 1f, pageTitleTop, contentW, 34f), StringAlignment.Near, StringAlignment.Center);
+        if (navItem.Beta)
+        {
+            // «✦ БЕТА» after the title and a permanent «trial feature» plaque on the right of the header.
+            float betaCy = pageTitleTop + 17f;
+            float betaX = contentX - 1f + Theme.MeasureText(g, navItem.Title, pageTitleFont).Width + 12f;
+            float noticeLeft = betaX + BetaBadge.Draw(g, betaX, betaCy + 1f, 25f) + 28f;
+            float noticeW = Math.Min(540f, contentX + contentW - noticeLeft);
+            if (noticeW >= 280f) BetaBadge.DrawNotice(g, new RectangleF(contentX + contentW - noticeW, betaCy - 24f, noticeW, 48f));
+        }
         if (subtitle != null)
             Theme.DrawText(g, subtitle, PanelTypography.Get(13f), ColTextSecondary, new RectangleF(contentX, 102f, contentW, 22f), StringAlignment.Near, StringAlignment.Center);
         float clipTop = subtitle == null ? 124f : 136f;
@@ -482,6 +497,9 @@ internal sealed partial class SettingsForm : Form
                 break;
             case "general":
                 y = DrawGeneralContent(g, contentX, contentW, y);
+                break;
+            case "subagents":
+                y = DrawSubagentsContent(g, contentX, contentW, y);
                 break;
             case "tools":
                 y = DrawToolsContent(g, contentX, contentW, y);
@@ -956,6 +974,82 @@ internal sealed partial class SettingsForm : Form
         });
 
         return y + rowH + 16f;
+    }
+
+    // Agent swarm status inside «Subagents (beta)»: the swarm is part of the subagent mode and has no switch of its own.
+    private float DrawSwarmCard(Graphics g, float x, float w, float y, float rowH)
+    {
+        bool modeOn = AdviserSwitch.Enabled;
+        bool srvOn = _ctx.CurrentState == "on";
+        bool copiedNow = (DateTime.UtcNow - _swarmPromptCopiedAt).TotalSeconds < 2.5;
+        DrawCardSurface(g, new RectangleF(x, y, w, rowH));
+        string sub = !modeOn
+            ? I18n.T("Turns on together with subagents", "Включается вместе с субагентами")
+            : !srvOn || !_ctx.SwarmActive
+            ? I18n.T("No swarm yet · ask one chat to start it, paste the phrase into the others", "Роя пока нет · попросите один чат собрать рой, в остальные вставьте фразу")
+            : (_ctx.SwarmLobbyOpen
+                ? I18n.Format("Recruiting “{0}”: {1} of {2} slots open · paste the phrase into worker chats", "Набор в «{0}»: свободно {1} из {2} мест · вставьте фразу в чаты", _ctx.SwarmTitle, _ctx.SwarmOpenSlots, _ctx.SwarmTotalSlots)
+                : I18n.Format("Swarm “{0}” at work ({1} agents) · closed to other chats", "Рой «{0}» в работе ({1} уч.) · посторонние чаты не войдут", _ctx.SwarmTitle, _ctx.SwarmMembers));
+        DrawSettingRow(
+            g, x, y, w - (modeOn ? 210f : 20f), rowH,
+            modeOn && _ctx.SwarmActive ? (_ctx.SwarmLobbyOpen ? ColBlue : ColGreen) : Theme.TextTertiary,
+            "user",
+            I18n.T("Agent swarm", "Рой агентов"),
+            sub,
+            drawDivider: false);
+        if (modeOn) DrawPillButtonRight(
+            g, x + w - 12f, y + 16f,
+            copiedNow ? I18n.T("Copied ✓", "Скопировано ✓") : I18n.T("Copy join phrase", "Фраза для чата"),
+            copiedNow ? ColGreen : ColPillIdle,
+            copiedNow ? Color.Black : ColTextPrimary,
+            "sub_swarm_copy",
+            () =>
+            {
+                try { Clipboard.SetText(_ctx.SwarmJoinPrompt); _swarmPromptCopiedAt = DateTime.UtcNow; Invalidate(); } catch { }
+            });
+        return y + rowH + 12f;
+    }
+
+    // Three-step explainer under the swarm card: why the swarm exists and how chats join it.
+    private float DrawSwarmHowTo(Graphics g, float x, float w, float y)
+    {
+        var leadFont = PanelTypography.Get(13f, true);
+        var stepFont = PanelTypography.Get(12.5f);
+        float leadW = w - 36f, stepX = x + 52f, stepW = w - 52f - 18f;
+        string lead = I18n.T("The swarm is for big tasks: several AI chats split the work and do it in parallel without getting in each other's way.",
+                             "Рой нужен для больших задач: несколько ИИ-чатов делят работу и делают её параллельно, не мешая друг другу.");
+        string[] steps =
+        {
+            I18n.T("Ask one chat to start a swarm for the task. It becomes the coordinator and splits the work into roles.",
+                   "Попросите один чат собрать рой под задачу. Он станет координатором и разделит работу на роли."),
+            I18n.T("Press “Copy join phrase” and paste the phrase into other chats. Each one takes a free role by itself.",
+                   "Нажмите «Фраза для чата» и вставьте её в другие чаты. Каждый сам займёт свободную роль."),
+            I18n.T("The coordinator hands out jobs on a shared board; chats lock the files they edit and wait for the next job.",
+                   "Координатор раздаёт задания на общей доске, чаты закрепляют за собой файлы и ждут новых заданий."),
+        };
+        float leadH = WrappedHeight(g, lead, leadFont, leadW);
+        float[] stepH = steps.Select(s => Math.Max(22f, WrappedHeight(g, s, stepFont, stepW))).ToArray();
+        float h = 14f + leadH + 12f + stepH.Sum() + 8f * (steps.Length - 1) + 14f;
+        DrawCardSurface(g, new RectangleF(x, y, w, h));
+        float cy = y + 14f;
+        Theme.DrawText(g, lead, leadFont, ColTextPrimary, new RectangleF(x + 18f, cy, leadW, leadH + 2f), StringAlignment.Near, StringAlignment.Near, ellipsis: false, wrap: true);
+        cy += leadH + 12f;
+        var numFont = PanelTypography.Get(12f, true);
+        for (int i = 0; i < steps.Length; i++)
+        {
+            var dot = new RectangleF(x + 18f, cy, 22f, 22f);
+            Theme.FillRound(g, dot, 11f, Theme.WithAlpha(ColBlue, 46));
+            Theme.DrawText(g, (i + 1).ToString(), numFont, Theme.AccentText, dot, StringAlignment.Center, StringAlignment.Center);
+            Theme.DrawText(g, steps[i], stepFont, ColTextSecondary, new RectangleF(stepX, cy + 2f, stepW, stepH[i] + 2f), StringAlignment.Near, StringAlignment.Near, ellipsis: false, wrap: true);
+            cy += stepH[i] + 8f;
+        }
+        return y + h + 12f;
+    }
+
+    private static float WrappedHeight(Graphics g, string text, Font font, float width)
+    {
+        using var sf = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.Word };
+        return g.MeasureString(text, font, new SizeF(Math.Max(40f, width), 2000f), sf).Height;
     }
 
     // ============================================================ SCREENSHOT ARCHIVE
@@ -1519,7 +1613,15 @@ internal sealed partial class SettingsForm : Form
             {
                 var tool = tools[i];
                 bool hasNext = (i < tools.Count - 1) || extraRows > 0;
-                DrawSettingRow(g, x, y, w - 310f, rowH, badgeCol, glyph, $"{tool.Title}  ({tool.Name})", tool.Description, drawDivider: hasNext);
+                bool isBetaTool = BetaBadge.Strip(tool.Title, out string plainToolTitle);
+                string toolRowTitle = $"{plainToolTitle}  ({tool.Name})";
+                DrawSettingRow(g, x, y, w - 310f, rowH, badgeCol, glyph, toolRowTitle, tool.Description, drawDivider: hasNext);
+                if (isBetaTool)
+                {
+                    float betaTx = x + 16f + Math.Min(36f, rowH - 16f) + 14f;
+                    float betaBx = betaTx + Theme.MeasureText(g, toolRowTitle, UiBodyStrong).Width + 8f;
+                    if (betaBx + BetaBadge.Measure(g, 18f) < x + w - 322f) BetaBadge.Draw(g, betaBx, y + rowH / 2f - 10.5f, 18f);
+                }
 
                 string curMode = PermissionsStore.GetToolMode(_perms, tool.Name);
                 DrawSegmentedBar(
@@ -1546,6 +1648,7 @@ internal sealed partial class SettingsForm : Form
                                 MessageBoxDefaultButton.Button2);
                             if (res != DialogResult.Yes) return;
                         }
+                        if (pickedMode == "deny" && curMode != "deny" && !SubagentMode.ConfirmToolOff(this, _perms, tool.Name, plainToolTitle)) return;
                         PermissionsStore.SetToolMode(_perms, tool.Name, pickedMode);
                         if (tool.Name == "await_owner" && pickedMode == "deny" && _ctx.HoldAfterTask)
                             _ = _ctx.SetHoldAfterTaskAsync(false);

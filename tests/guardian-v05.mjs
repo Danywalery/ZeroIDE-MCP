@@ -419,7 +419,7 @@ async function main() {
     check("G5 read_image is covered by self-protection", ri.isError && /PROTECTED_PATH/.test(ri.text), ri.text);
 
     const si = await s.call("system_info", {});
-    check("G5 system_info reports machine, tools and the ZeroIDE setup", !si.isError && /== Machine ==/.test(si.text) && /== ZeroIDE MCP ==/.test(si.text) && /0\.5\.0/.test(si.text) && si.text.includes(s.project) && /undo history/.test(si.text) && /node: v\d+/.test(si.text), si.text.slice(0, 600));
+    check("G5 system_info reports machine, tools and the ZeroIDE setup", !si.isError && /== Machine ==/.test(si.text) && /== ZeroIDE MCP ==/.test(si.text) && /0\.6\.0/.test(si.text) && si.text.includes(s.project) && /undo history/.test(si.text) && /node: v\d+/.test(si.text), si.text.slice(0, 600));
     check("G5 system_info lists what runs without asking", /run without asking: [^\n]*run_command/.test(si.text), si.text);
 
     const report = path.join(s.project, "report.html");
@@ -447,12 +447,12 @@ async function main() {
 
     const tools = await s.list();
     const names = tools.map((t) => t.name);
-    check("G5 tools/list includes read_image, file_ops and system_info (19 tools)", ["read_image", "file_ops", "system_info"].every((n) => names.includes(n)) && names.length === 19, names.join(","));
+    check("G5 tools/list includes read_image, file_ops, system_info, swarm_board and swarm_consult (21 tools)", ["read_image", "file_ops", "system_info", "swarm_board", "swarm_consult"].every((n) => names.includes(n)) && names.length === 21, names.join(","));
     const ann = Object.fromEntries(tools.map((t) => [t.name, t.annotations || {}]));
     check("G5 annotations: file_ops destructive, read_image/system_info read-only", ann.file_ops.destructiveHint === true && ann.read_image.readOnlyHint === true && ann.system_info.readOnlyHint === true, JSON.stringify([ann.file_ops, ann.read_image, ann.system_info]));
     const instr = (s.initResult && s.initResult.instructions) || "";
     check("G5 server instructions teach file_ops, system_info and open", /file_ops/.test(instr) && /system_info/.test(instr) && /`open`/.test(instr) && /edits\[\]/.test(instr), instr.slice(-400));
-    check("G5 serverInfo reports 0.5.0", s.initResult && s.initResult.serverInfo && s.initResult.serverInfo.version === "0.5.0", JSON.stringify(s.initResult && s.initResult.serverInfo));
+    check("G5 serverInfo reports 0.6.0", s.initResult && s.initResult.serverInfo && s.initResult.serverInfo.version === "0.6.0", JSON.stringify(s.initResult && s.initResult.serverInfo));
     await s.stop();
   }
 
@@ -470,6 +470,28 @@ async function main() {
     check("G6 system_info works under folder confinement", !si.isError && confinedOk, si.text.slice(0, 300));
     const out = await s.call("file_ops", { op: "copy", path: path.join(s.project, "..", "server.mjs"), to: path.join(s.project, "copy.mjs") });
     check("G6 file_ops cannot reach outside the confined folder", out.isError && /PATH_OUTSIDE_ROOT/.test(out.text), out.text);
+    await s.stop();
+  }
+
+  // ---------------------------------------------------------------- G7 leftover process holding the output
+  // A command that leaves a process behind with the shell's output handles (here
+  // Start-Process -NoNewWindow with a redirect, like a dev server or a headless
+  // browser) must not keep run_command waiting: it returns soon after PowerShell exits.
+  if (process.platform === "win32") {
+    const s = await startServer("g7-leftover", { permissions: { version: 1, tools: { ...ALLOW_ALL } } });
+    const tag = "zide-leftover-" + crypto.randomBytes(4).toString("hex");
+    const outFile = path.join(s.project, "leftover-out.txt");
+    const command = "Start-Process -NoNewWindow -FilePath powershell -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 40 # " + tag + "' -RedirectStandardOutput '" + outFile + "'; Write-Output 'shell-done'";
+    const t0 = Date.now();
+    const r = await s.call("run_command", { command, timeoutMs: 90000, note: "leftover process" });
+    const took = Date.now() - t0;
+    check("G7 run_command returns soon after the shell exits while a leftover process holds the output", !r.isError && /shell-done/.test(r.text) && /status: completed/.test(r.text) && took < 20000, took + " ms :: " + r.text.slice(0, 300));
+    check("G7 the result says a process still holds the output", /still holds its output/.test(r.text), r.text.slice(0, 400));
+    const next = await s.call("run_command", { command: "Write-Output next-call", note: "next" });
+    check("G7 the next command runs normally", !next.isError && /next-call/.test(next.text) && /status: completed/.test(next.text), next.text.slice(0, 200));
+    try {
+      spawn("powershell", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*" + tag + "*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"], { stdio: "ignore", windowsHide: true });
+    } catch {}
     await s.stop();
   }
 }
