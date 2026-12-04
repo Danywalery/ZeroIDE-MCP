@@ -1295,6 +1295,7 @@ internal sealed partial class TrayPopupForm : Form
         Theme.DrawIconTile(g, new RectangleF(r.X + 14, r.Y + 12, 32, 32), _ctx.UserMessageKind == "warning" ? IconKind.Warning : _ctx.UserMessageKind == "request" ? IconKind.Info : IconKind.Check, c, 18);
         string title = _ctx.UserMessageKind == "warning" ? I18n.T("Attention", "Обратите внимание") : _ctx.UserMessageKind == "request" ? I18n.T("Agent request", "Запрос от агента") : I18n.T("Agent message", "Сообщение от агента");
         if (!string.IsNullOrWhiteSpace(_ctx.UserMessageAgent)) title += " · " + _ctx.UserMessageAgent;
+        if (_ctx.UserMessageTitle.Length > 0) title = _ctx.UserMessageTitle; // a notice from the app itself, not from an agent
         Theme.DrawText(g, title, PanelTypography.Get(13.5f, true), TextPri, new RectangleF(r.X + 58, r.Y + 7, r.Width - 100, 21));
 
         var lines = MessageLines(out bool expandable);

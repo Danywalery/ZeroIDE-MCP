@@ -2325,6 +2325,30 @@ internal sealed partial class SettingsForm : Form
         });
 
         y += rowH + 18f;
+        y = DrawGroupTitle(g, x, y, I18n.T("ANONYMOUS STATISTICS", "АНОНИМНАЯ СТАТИСТИКА"));
+        var statsCard = new RectangleF(x, y, w, rowH * 2f);
+        DrawCardSurface(g, statsCard);
+        bool statsOn = _ctx.Config.UsageStatsEnabled;
+        DrawSettingRow(g, x, y, w - 90f, rowH, ColCyan, "shieldcheck",
+            I18n.T("Send anonymous usage statistics", "Отправлять анонимную статистику"),
+            _ctx.UsageStatsCanSend
+                ? I18n.T("Once a day: app and Windows version, language, country. No identifiers; IP addresses are not stored.", "Раз в сутки: версия приложения и Windows, язык, страна. Без идентификаторов, IP-адреса не сохраняются.")
+                : I18n.T("This copy never reports: it is a development instance.", "Эта копия ничего не отправляет: это экземпляр для разработки."),
+            drawDivider: true);
+        DrawIosToggle(g, x + w - 62f, y + 20f, statsOn, "abt_stats_toggle", () =>
+        {
+            _ctx.SetUsageStatsEnabledFromUi(!statsOn);
+            Invalidate();
+        });
+
+        y += rowH;
+        DrawSettingRow(g, x, y, w - 140f, rowH, ColBlue, "eye",
+            I18n.T("What exactly is sent", "Что именно отправляется"),
+            I18n.T("Both requests word for word, with every field explained.", "Оба запроса дословно и расшифровка каждого поля."),
+            drawDivider: false);
+        DrawPillButtonRight(g, x + w - 16f, y + 16f, I18n.T("Show", "Показать"), ColPillIdle, ColTextPrimary, "abt_stats_what", () => _ctx.ShowUsageStatsDetailsFromUi(this));
+
+        y += rowH + 18f;
         y = DrawGroupTitle(g, x, y, I18n.T("CONTACT", "СВЯЗЬ"));
         var contactCard = new RectangleF(x, y, w, rowH);
         DrawCardSurface(g, contactCard);

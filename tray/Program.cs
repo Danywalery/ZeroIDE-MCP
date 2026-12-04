@@ -63,6 +63,8 @@ internal sealed class TrayConfig
     public bool SetupCompleted { get; set; } = false;     // connect wizard finished or dismissed once
     public bool CheckUpdatesEnabled { get; set; } = true; // check GitHub Releases on startup and every 12h
     public bool AutoUpdateEnabled { get; set; } = true;   // on by default for new installations; applies only when MCP server is off
+    public bool UsageStatsEnabled { get; set; } = true;   // anonymous usage pulse (docs/USAGE_STATS.md); off = nothing is ever sent
+    public bool UsageStatsNoticeShown { get; set; } = false; // the owner has been told about it: by the installer checkbox or by the one-time notice
 }
 
 /// <summary>Live mirror of the screenshot-archive settings for tray-side
@@ -385,6 +387,7 @@ internal sealed partial class TrayContext : ApplicationContext
             pTimer.Start();
             return;
         }
+        if (!demoUpdate) StartUsageStats();
         if (Array.IndexOf(bootArgs, "--auto-start") >= 0)
         {
             var autoTimer = new System.Windows.Forms.Timer { Interval = 450 };
@@ -572,6 +575,7 @@ internal sealed partial class TrayContext : ApplicationContext
         _userMessageId = id ?? "";
         _userMessageLink = null; // a new banner never inherits the previous banner's button
         _userMessageAgent = "";
+        _userMessageTitle = "";
         Log($"user message ({_userMessageKind}): {_userMessageText}");
         if (_userMessageKind == "request")
             Balloon(I18n.T("Agent message", "Сообщение агента"), _userMessageText);
@@ -616,6 +620,7 @@ internal sealed partial class TrayContext : ApplicationContext
         _userMessageKind = "status";
         _userMessageId = "";
         _userMessageAgent = "";
+        _userMessageTitle = "";
         _userMessageLink = null;
         UpdateStatusText();
     }
@@ -2190,6 +2195,7 @@ internal sealed partial class TrayContext : ApplicationContext
                     if (newEvents.Count > 0)
                     {
                         TriggerBlink();
+                        NoteUsageActivity(); // an AI client called a tool today: the anonymous "use" pulse
                         if (_cfg.NotificationsEnabled)
                         {
                             ShowToolNotification(newEvents);
@@ -2417,6 +2423,7 @@ internal sealed partial class TrayContext : ApplicationContext
         _poll.Stop();
         _blinkTimer.Stop();
         try { _updateTimer.Stop(); _updateTimer.Dispose(); } catch { }
+        StopUsageStats();
         _controlServer?.Dispose();
         ApprovalToastManager.DismissAll("user");
         TrayToastManager.DismissAll();

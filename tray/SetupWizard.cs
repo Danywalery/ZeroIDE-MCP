@@ -193,6 +193,61 @@ internal sealed class WizardNote : Control
     }
 }
 
+/// <summary>Small checkbox: a label, a muted explanation under it and an optional link on the right.
+/// A click anywhere except the link flips it; Space does the same from the keyboard.</summary>
+internal sealed class WizardCheck : Control
+{
+    private readonly string _label, _hint, _linkText; private readonly Action? _onLink;
+    private bool _checked, _hover; private RectangleF _link;
+    public event Action<bool>? CheckedChanged;
+    public bool Checked
+    {
+        get => _checked;
+        set { if (_checked == value) return; _checked = value; Invalidate(); CheckedChanged?.Invoke(value); }
+    }
+    public WizardCheck(string label, string hint, bool isChecked, int width, string linkText = "", Action? onLink = null)
+    {
+        _label = label; _hint = hint; _checked = isChecked; _linkText = onLink == null ? "" : linkText; _onLink = onLink;
+        Width = width; Cursor = Cursors.Hand; Margin = new Padding(0, 0, 0, 10);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+        using (var g = CreateGraphics()) Height = 24 + (hint.Length > 0 ? (int)Math.Ceiling(WizardText.Height(g, hint, Theme.Caption, width - 26)) + 4 : 0);
+        Text = label; AccessibleName = label; AccessibleDescription = hint; AccessibleRole = AccessibleRole.CheckButton; TabStop = true;
+        MouseEnter += (_, _) => { _hover = true; Invalidate(); }; MouseLeave += (_, _) => { _hover = false; Invalidate(); };
+        GotFocus += (_, _) => Invalidate(); LostFocus += (_, _) => Invalidate();
+        MouseClick += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Left) return;
+            if (_onLink != null && _link.Contains(e.Location)) _onLink(); else Checked = !Checked;
+        };
+        KeyDown += (_, e) => { if (e.KeyCode == Keys.Space) { Checked = !Checked; e.Handled = true; } };
+    }
+    protected override AccessibleObject CreateAccessibilityInstance() => new CheckAccessible(this);
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics; g.Clear(Parent?.BackColor ?? Theme.Bg1); Theme.PrepareGraphics(g);
+        var box = new RectangleF(1, 4, 16, 16);
+        Theme.FillRound(g, box, 4, _checked ? Theme.Accent : Theme.SurfaceRaised);
+        if (!_checked || Focused) Theme.StrokeRound(g, box, 4, Focused ? Theme.AccentText : _hover ? Theme.TextTertiary : Theme.BorderStrong, Focused ? 1.5f : 1f);
+        if (_checked) Theme.DrawIcon(g, IconKind.Check, new RectangleF(box.X + 2, box.Y + 2, 12, 12), Theme.TextOnAccent, 1.9f);
+        float linkW = 0;
+        if (_linkText.Length > 0)
+        {
+            linkW = Theme.MeasureText(g, _linkText, Theme.Caption).Width + 8;
+            _link = new RectangleF(Width - linkW, 0, linkW, 24);
+            Theme.DrawText(g, _linkText, Theme.Caption, Theme.AccentText, _link, StringAlignment.Far);
+        }
+        Theme.DrawText(g, _label, Theme.Small, Theme.TextPrimary, new RectangleF(26, 0, Width - 26 - linkW - 8, 24));
+        if (_hint.Length > 0) Theme.DrawText(g, _hint, Theme.Caption, Theme.TextTertiary, new RectangleF(26, 25, Width - 26, Height - 25), StringAlignment.Near, StringAlignment.Near, false, true);
+    }
+
+    private sealed class CheckAccessible(WizardCheck owner) : ControlAccessibleObject(owner)
+    {
+        public override AccessibleRole Role => AccessibleRole.CheckButton;
+        public override AccessibleStates State => base.State | (owner.Checked ? AccessibleStates.Checked : AccessibleStates.None);
+        public override void DoDefaultAction() => owner.Checked = !owner.Checked;
+    }
+}
+
 internal sealed record WizardStep(string Text, string State, bool Owner = false);
 
 /// <summary>Step list with ✓ / ● / ○ markers and a "YOU" badge for owner steps.</summary>
@@ -307,6 +362,8 @@ internal sealed partial class SetupWizardForm : Form
     private Action? _tick;
     private string _client = "", _provider = "";
     private bool _busy;
+    // The installer checkbox "Send anonymous usage statistics": on unless the owner clears it (docs/USAGE_STATS.md).
+    private bool _usageStats = true;
 
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
 
@@ -529,6 +586,19 @@ internal sealed partial class SetupWizardForm : Form
             asUpdate
             ? "Что произойдёт: приложение, сервер и вспомогательные скрипты заменятся на эту версию. Настройки, токены доступа, подключения и журналы сохранятся."
             : "Что произойдёт: скопируем приложение и сервер, скачаем Node.js и проверим его контрольную сумму, создадим локальный ключ (он никогда не показывается), добавим ярлык в меню «Пуск». Ничего не запускается и не попадает в автозагрузку.");
+        // A new installation asks about anonymous statistics right here. An update keeps the choice already made;
+        // an installation that never saw this checkbox is told once by the app itself, a day before the first report.
+        WizardCheck? stats = null;
+        if (!asUpdate)
+        {
+            stats = new WizardCheck(
+                I18n.T("Send anonymous usage statistics", "Отправлять анонимную статистику"),
+                I18n.T("Once a day: app and Windows version, language, country. No identifiers; IP addresses are not stored. You can switch it off at any time: Settings → About.",
+                    "Раз в сутки: версия приложения и Windows, язык, страна. Без идентификаторов, IP-адреса не сохраняются. Выключить можно в любой момент: Настройки → О программе."),
+                _usageStats, BodyWidth, I18n.T("What is sent?", "Что отправляется?"), () => OpenUrl(UsagePulse.DocsUrl));
+            stats.CheckedChanged += on => _usageStats = on;
+            _body.Controls.Add(stats);
+        }
         var status = Small("", "", Theme.TextPrimary, 6);
         var progress = new WizardProgress(BodyWidth) { Visible = false }; _body.Controls.Add(progress);
         var log = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Width = BodyWidth, Height = 150, Font = Theme.FontMono(9), BackColor = Theme.Surface, ForeColor = Theme.TextSecondary, BorderStyle = BorderStyle.FixedSingle, Visible = false, Margin = new Padding(0, 0, 0, 10) };
@@ -538,11 +608,19 @@ internal sealed partial class SetupWizardForm : Form
         {
             WizardButton? start = null;
             string args = update ? "-Update" : legacy ? "-MigrateFrom \"" + SetupLaunch.LegacyInstallDir + "\"" : "";
-            start = Btn(asUpdate ? "Update" : "Install", asUpdate ? "Обновить" : "Установить", () => _ = RunInstallAsync(asUpdate, args, status, progress, log, start!, back), ButtonKind.Primary);
+            start = Btn(asUpdate ? "Update" : "Install", asUpdate ? "Обновить" : "Установить", () =>
+            {
+                // The choice is final once the installation starts: the checkbox gives its place to the progress and the log.
+                if (stats != null) stats.Visible = false;
+                _ = RunInstallAsync(asUpdate, args + UsageStatsArgument(stats != null, _usageStats), status, progress, log, start!, back);
+            }, ButtonKind.Primary);
             Footer(back, start, Btn("Cancel", "Отмена", Close));
         }
         else Footer(back, Btn("Check again", "Проверить снова", () => { Clear(); StepInstall(update); }, ButtonKind.Primary));
     }
+
+    /// <summary>What the checkbox adds to the install.ps1 command line; nothing when the checkbox was not offered.</summary>
+    internal static string UsageStatsArgument(bool offered, bool on) => offered ? " -UsageStats " + (on ? "on" : "off") : "";
 
     private async Task RunInstallAsync(bool update, string args, Label status, WizardProgress progress, TextBox log, WizardButton start, WizardButton back)
     {

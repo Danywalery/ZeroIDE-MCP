@@ -626,7 +626,7 @@ internal static partial class TrayUiTests
             Check(aboutZones.Contains("abt_upd_install") && aboutZones.Contains("abt_upd_check") && aboutZones.Contains("abt_upd_notes") && aboutZones.Contains("abt_upd_check_toggle") && aboutZones.Contains("abt_upd_auto_toggle"),
                 "Settings -> About shows update status, Install/Check/What's new buttons and both update toggles");
             settingsHome.Size = new Size(1000, 680);
-            settingsHome.PaintForTests(240);
+            foreach (int aboutScroll in new[] { 240, 340, 440, 540 }) { settingsHome.PaintForTests(aboutScroll); if (settingsHome.ZoneIdsForTests.Contains("abt_contact_tg")) break; }
             Check(settingsHome.ZoneIdsForTests.Contains("abt_contact_tg"), "Settings -> About shows Telegram @danywalery contact link");
 
             settingsHome.NavigateToSection("home");

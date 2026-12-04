@@ -59,7 +59,7 @@ internal sealed partial class SetupWizardForm
         Note("The simple rule", "Простое правило",
             "An agent on this PC → only this computer. A web chat (ChatGPT, Claude, Notion) → ngrok. Your other computers → Tailscale. Your own domain → Cloudflare Tunnel.",
             "Агент на этом ПК → только этот компьютер. Веб-чат (ChatGPT, Claude, Notion) → ngrok. Другие твои компьютеры → Tailscale. Свой домен → Cloudflare Tunnel.", Theme.Accent);
-        Facts("Only this computer", "Только этот компьютер", "The default. The server listens on 127.0.0.1 only; nothing leaves the PC.", "Вариант по умолчанию. Сервер слушает только 127.0.0.1; ничего не выходит за пределы ПК.", "Default", "По умолчанию", Theme.Success,
+        Facts("Only this computer", "Только этот компьютер", "The default. The server listens on 127.0.0.1 only: it cannot be reached from outside this PC.", "Вариант по умолчанию. Сервер слушает только 127.0.0.1: снаружи до него не достучаться.", "Default", "По умолчанию", Theme.Success,
             ("Who can reach it", "Кто достучится", "Programs running on this PC: Claude Code, Cursor, Codex, Windsurf and other local agents.", "Программы на этом ПК: Claude Code, Cursor, Codex, Windsurf и другие локальные агенты."),
             ("Good for", "Для чего", "Working with a coding agent on the same machine.", "Работа с агентом для разработки на той же машине."),
             ("Address", "Адрес", "http://127.0.0.1:" + port + "/mcp, permanent.", "http://127.0.0.1:" + port + "/mcp, постоянный."),

@@ -12,6 +12,9 @@
 # config.env, tray-config.json, tokens, connections and logs. The app must be closed.
 # -MigrateFrom <folder> turns an installation made under the old name (AgentPower) into this one:
 # its settings, tokens, connections, tunnel clients and logs move over, the old folder is removed.
+# -UsageStats on|off records the owner's answer to the "Send anonymous usage statistics" checkbox of the
+# setup wizard (docs\USAGE_STATS.md). Only a fresh installation takes it: an update keeps the choice already
+# made. Without the parameter nothing is recorded and nothing is sent until the app itself has told the owner.
 #
 # Run from the unpacked package root:  powershell -ExecutionPolicy Bypass -File installer\install.ps1
 # The setup wizard (ZeroIDE-MCP.exe started from the unpacked package) runs this same script.
@@ -24,7 +27,8 @@ param(
     [string]$SshTarget = "",
     [switch]$Update,
     [string]$MigrateFrom = "",
-    [string]$InstallDir = ""
+    [string]$InstallDir = "",
+    [ValidateSet('', 'on', 'off')][string]$UsageStats = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -68,6 +72,9 @@ if ($MigrateFrom) {
     $cfg = Get-Content -Raw -LiteralPath (Join-Path $MigrateFrom 'tray-config.json') | ConvertFrom-Json
     Step "Moving settings, tokens and connections from $MigrateFrom"
     New-Item -ItemType Directory -Force -Path $dest, (Join-Path $dest 'server'), (Join-Path $dest 'tools') | Out-Null
+    # The app reads its install date from the creation date of its folder (docs\USAGE_STATS.md): a moved
+    # installation is not a new one, so the new folder takes over the date of the old one.
+    try { [System.IO.Directory]::SetCreationTimeUtc($dest, [System.IO.Directory]::GetCreationTimeUtc($MigrateFrom)) } catch { }
     foreach ($rel in @('tray-config.json','tokens.json','oauth.json','permissions.json','telegram.json','connections-v2.json','connections-v2.json.previous','connection-client.json','tunnel_key','tunnel_key.pub','server\config.env')) {
         $src = Join-Path $MigrateFrom $rel
         if (-not (Test-Path $src)) { continue }
@@ -250,8 +257,13 @@ $trayCfg = @{
     DefaultGrantMinutes  = 10
     DefaultGrantScope    = "tool"
     TrayMenuMode         = "panel"
-} | ConvertTo-Json
-$trayCfg | Set-Content -Path (Join-Path $dest "tray-config.json") -Encoding UTF8
+}
+if ($UsageStats) {
+    # The owner answered the checkbox in the setup wizard: keep the answer and the fact that the question was asked.
+    $trayCfg.UsageStatsEnabled = ($UsageStats -eq 'on')
+    $trayCfg.UsageStatsNoticeShown = $true
+}
+$trayCfg | ConvertTo-Json | Set-Content -Path (Join-Path $dest "tray-config.json") -Encoding UTF8
 }
 
 if (-not $isCustomInstallDir) {
