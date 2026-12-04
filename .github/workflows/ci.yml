@@ -91,6 +91,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "CLI build failed" }
           & ./tests/connections-v2/cli-smoke.ps1
           & ./tests/installer-smoke.ps1
+          & ./tests/setup-smoke.ps1
           & ./tests/onboarding-helpers.ps1
 
       - name: Native runtime tests

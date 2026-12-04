@@ -5,7 +5,7 @@ End users do not need this page: they install the release package (see the READM
 ## Requirements
 
 - Windows 10/11 x64, PowerShell 5.1 or later, Git
-- .NET 8 SDK (tray app and C# test projects)
+- .NET 8 SDK (tray app, C# test projects and the setup program, which targets .NET Framework 4.6.2)
 - Node.js 24 (the server itself also runs on Node.js 20)
 
 ## Build
@@ -19,6 +19,8 @@ cd server
 npm ci --omit=dev
 cd ..
 ```
+
+The file people download, `ZeroIDE-MCP-Setup.exe`, is made from a finished package: `.\setup\build-setup.ps1 -Package .\zeroide-mcp.zip -Out .\ZeroIDE-MCP-Setup.exe` builds the small setup program in `setup/` and attaches the zip behind it (see Releases below).
 
 `server/server.mjs` is the server. The tray starts `<ServerDir>\server.mjs` with Node.js; settings come from `config.env` next to it (see `server/config.env.example`) and from environment variables that the tray sets.
 
@@ -35,9 +37,10 @@ The Node.js suites copy the server to a temporary folder and use free ports, a f
 | `dotnet run --project tests/connections-v2/Tests.csproj -c Release` | 45 | connection registry |
 | `.\tests\connections-v2\cli-smoke.ps1` | 8 | connection CLI; build it first with `dotnet build tools/ConnectionCtl/ConnectionCtl.csproj -c Release` |
 | `.\tests\installer-smoke.ps1` | 29 | installer and package contract; real runs into a temp folder for `-UsageStats`, an update and a migration |
+| `.\tests\setup-smoke.ps1` | 22 | the setup file: the real setup program with a stand-in package behind it; the checksum, `/extract`, unpacking next to the installation folder, cleaning up afterwards, a second start |
 | `.\tests\onboarding-helpers.ps1` | 57 | onboarding helper scripts against a temporary MCP server |
 | `dotnet run --project tests/connections-runtime/RuntimeTests.csproj -c Release -- output/renders` | 80 | tray connection runtime; renders UI states to `output/renders` |
-| `dotnet run --project tests/tray-ui/TrayUiTests.csproj -c Release -- output/tray-ui` | 196 | tray palette and logo, message banner with **Open**, risk and diff approval cards, Settings → Changes and undo, updater flow and the update pill in the panel header, anonymous usage statistics (rules, the request on the wire, notice, switch, wizard checkbox); renders to `output/tray-ui` |
+| `dotnet run --project tests/tray-ui/TrayUiTests.csproj -c Release -- output/tray-ui` | 202 | tray palette and logo, message banner with **Open**, risk and diff approval cards, Settings → Changes and undo, updater flow and the update pill in the panel header, anonymous usage statistics (rules, the request on the wire, notice, switch, wizard checkbox), the app's side of the setup file (a package kept for an agent, leftovers removed a day later); renders to `output/tray-ui` |
 
 CI (`.github/workflows/ci.yml`) runs all of them on every push and pull request.
 
@@ -47,6 +50,8 @@ To see the two real signals of your build arrive, start a collector of your own 
 
 ## Releases
 
-Pushing a tag that starts with `v` runs `.github/workflows/release.yml`. It builds the tray, installs the server dependencies, reruns the tests, stages the package and publishes `zeroide-mcp.zip` with its `.sha256` as a GitHub release. Tags with a hyphen, such as `v0.3.0-rc.1`, become pre-releases. Running the workflow manually creates a `dev-<run number>` release. The release text comes from `docs/RELEASE_NOTES.md`; update it and `CHANGELOG.md` before tagging.
+Pushing a tag that starts with `v` runs `.github/workflows/release.yml`. It builds the tray, installs the server dependencies, reruns the tests, stages the package, builds the setup file and publishes `ZeroIDE-MCP-Setup.exe` and `zeroide-mcp.zip`, each with its `.sha256`, as a GitHub release. Tags with a hyphen, such as `v0.3.0-rc.1`, become pre-releases. Running the workflow manually creates a `dev-<run number>` release. The release text comes from `docs/RELEASE_NOTES.md`; update it and `CHANGELOG.md` before tagging.
 
 The package contains `AGENT_INSTALL.md`, `agent-manifest.json`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `installer/`, `tools/`, `docs/AGENT_CONNECTIONS.md`, `docs/RELEASE_NOTES.md`, `docs/USAGE_STATS.md`, `server/` (server, token CLI and dependencies) and `tray/build/ZeroIDE-MCP.exe`. Machine-local state (`config.env`, `tokens.json`, `oauth.json`, tunnel keys) is never packaged; the workflow checks this.
+
+`ZeroIDE-MCP-Setup.exe` is the program from `setup/` with `zeroide-mcp.zip` behind it, byte for byte: the program, a 60-byte header (a mark, the format, the length and the SHA-256 of the zip), then the zip. Started, it checks the zip against that SHA-256, unpacks it into `%LOCALAPPDATA%\ZeroIDE-Setup`, starts `ZeroIDE-MCP.exe` from there (started from a package, the app is the setup wizard) and removes the folder when the wizard closes. It needs .NET Framework 4.6.2, a part of Windows 10 (1607 and later) and Windows 11, asks for no administrator rights and never goes online. `ZeroIDE-MCP-Setup.exe /extract <folder>` only unpacks the package. The zip stays a release asset because the built-in updater and agents take it. To sign a release, sign the finished file, not the program: the package is found by the end of the program's last section, which a signature appended later does not move.

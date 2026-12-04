@@ -5,7 +5,7 @@
 **Любой AI-агент может управлять твоим Windows-ПК — из чата в браузере, с другого компьютера или откуда угодно ещё, — но только пока ты это разрешаешь.**
 
 <p align="center">
-  <a href="https://github.com/Danywalery/ZeroIDE-MCP/releases/latest/download/zeroide-mcp.zip"><img src="docs/media/buttons/download-ru.svg" height="36" alt="Скачать zeroide-mcp.zip"></a>&nbsp;&nbsp;<a href="https://danywalery.github.io/zeroide-mcp-site/"><img src="docs/media/buttons/website-ru.svg" height="36" alt="Открыть сайт ZeroIDE MCP"></a>&nbsp;&nbsp;<a href="https://danywalery.github.io/zeroide-mcp-site/#live"><img src="docs/media/buttons/demo-ru.svg" height="36" alt="Живое демо в браузере"></a>&nbsp;&nbsp;<a href="https://github.com/Danywalery/ZeroIDE-MCP/releases/latest"><img src="docs/media/buttons/release-ru.svg" height="36" alt="Релизы"></a>&nbsp;&nbsp;<a href="https://t.me/danywalery"><img src="docs/media/buttons/telegram.svg" height="36" alt="Telegram @danywalery"></a>
+  <a href="https://github.com/Danywalery/ZeroIDE-MCP/releases/latest/download/ZeroIDE-MCP-Setup.exe"><img src="docs/media/buttons/download-ru.svg" height="36" alt="Скачать ZeroIDE-MCP-Setup.exe"></a>&nbsp;&nbsp;<a href="https://danywalery.github.io/zeroide-mcp-site/"><img src="docs/media/buttons/website-ru.svg" height="36" alt="Открыть сайт ZeroIDE MCP"></a>&nbsp;&nbsp;<a href="https://danywalery.github.io/zeroide-mcp-site/#live"><img src="docs/media/buttons/demo-ru.svg" height="36" alt="Живое демо в браузере"></a>&nbsp;&nbsp;<a href="https://github.com/Danywalery/ZeroIDE-MCP/releases/latest"><img src="docs/media/buttons/release-ru.svg" height="36" alt="Релизы"></a>&nbsp;&nbsp;<a href="https://t.me/danywalery"><img src="docs/media/buttons/telegram.svg" height="36" alt="Telegram @danywalery"></a>
 </p>
 
 [v0.6.1](https://github.com/Danywalery/ZeroIDE-MCP/releases/latest) · [Установка](#установка) · [Подключения](CONNECTIONS.md) · [Безопасность](SECURITY.md) · [Telegram @danywalery](https://t.me/danywalery) · [English](README.md)
@@ -57,17 +57,17 @@ https://github.com/user-attachments/assets/d63313c4-a18b-4e34-800a-dda48920bb82
 
 https://github.com/user-attachments/assets/bf236d57-153f-4582-bf66-d85fc6aa6133
 
-1. Открой страницу **Releases** этого репозитория и скачай `zeroide-mcp.zip` (не архивы «Source code»). Хеш можно сверить с `zeroide-mcp.zip.sha256`:
+1. Открой страницу **Releases** этого репозитория и скачай `ZeroIDE-MCP-Setup.exe` (не архивы «Source code»). Хеш можно сверить с `ZeroIDE-MCP-Setup.exe.sha256`:
    ```powershell
-   Get-FileHash .\zeroide-mcp.zip -Algorithm SHA256
+   Get-FileHash .\ZeroIDE-MCP-Setup.exe -Algorithm SHA256
    ```
-2. Распакуй архив (он раскрывается в одну папку `zeroide-mcp`) и запусти **ZeroIDE-MCP.exe** из этой папки. Откроется мастер настройки: он объяснит, что делает программа, и предложит два пути.
+2. Запусти скачанный файл. Распаковывать ничего не нужно: он сам достанет всё необходимое и откроет мастер настройки. Мастер объяснит, что делает программа, и предложит два пути.
    - **Вручную, с подсказками.** Мастер сам всё установит, затем спросит, какой AI подключаем (агент на этом ПК, ChatGPT, Claude, Notion, другой компьютер), и проведёт через подключение. Для веб-чата он рекомендует ngrok и делает техническую часть сам; от тебя — войти в ngrok, вставить ключ в окно приложения и разрешить запуск. Для другого своего компьютера он настраивает Tailscale (ставит при необходимости, ждёт твоего входа, публикует сервер внутри твоей сети через Tailscale Serve). Со своим доменом запускает cloudflared для туннеля, который ты создаёшь в Cloudflare Zero Trust. Готовый адрес указывается как «У меня уже есть адрес».
-   - **Через AI-агента на этом ПК.** Мастер даст задание, которое нужно вставить в Claude Code, Cursor, Codex или другой агент; агент пройдёт по `AGENT_INSTALL.md` из архива.
-   Если удобнее командная строка, тот же установщик запускается так: `powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\install.ps1` (с ключом `-Update` обновляет существующую установку).
+   - **Через AI-агента на этом ПК.** Мастер даст задание, которое нужно вставить в Claude Code, Cursor, Codex или другой агент; агент пройдёт по `AGENT_INSTALL.md` из пакета.
+   Если удобнее командная строка, возьми из того же релиза `zeroide-mcp.zip` (или достань те же файлы командой `ZeroIDE-MCP-Setup.exe /extract <папка>`) и запусти установщик сам: `powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\install.ps1` (с ключом `-Update` обновляет существующую установку).
 3. Включай MCP в трее, когда AI нужен доступ. Чтобы потом убрать всё с компьютера, есть раздел **«Удаление»** в настройках: он останавливает подключения, удаляет папку установки со всеми токенами и журналами, ярлык в меню «Пуск» и автозапуск. Мастер подключения всегда можно открыть снова в разделе **«Подключение»**; подробности для агентов — в [docs/AGENT_CONNECTIONS.md](docs/AGENT_CONNECTIONS.md).
 
-Установщик кладёт всё в `%LOCALAPPDATA%\ZeroIDE-MCP`, никогда не выводит токены и сам MCP не включает. При первом запуске Windows SmartScreen может предупредить о неподписанном приложении; это тот же exe, что опубликован в релизе. Он использует локальные порты 39011 и 39012.
+Установщик кладёт всё в `%LOCALAPPDATA%\ZeroIDE-MCP`, никогда не выводит токены и сам MCP не включает. При запуске установщика Windows SmartScreen может предупредить о неподписанном файле; это тот же файл, что опубликован в релизе, и его хеш можно сверить, как показано выше. Он использует локальные порты 39011 и 39012.
 
 ## Структура репозитория
 

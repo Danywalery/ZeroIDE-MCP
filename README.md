@@ -5,7 +5,7 @@
 **Let any AI agent control your Windows PC — from a chat in the browser, from another computer or from anywhere else — but only while you allow it.**
 
 <p align="center">
-  <a href="https://github.com/Danywalery/ZeroIDE-MCP/releases/latest/download/zeroide-mcp.zip"><img src="docs/media/buttons/download-en.svg" height="36" alt="Download zeroide-mcp.zip"></a>&nbsp;&nbsp;<a href="https://danywalery.github.io/zeroide-mcp-site/"><img src="docs/media/buttons/website-en.svg" height="36" alt="ZeroIDE MCP Website"></a>&nbsp;&nbsp;<a href="https://danywalery.github.io/zeroide-mcp-site/#live"><img src="docs/media/buttons/demo-en.svg" height="36" alt="Live Demo in Browser"></a>&nbsp;&nbsp;<a href="https://github.com/Danywalery/ZeroIDE-MCP/releases/latest"><img src="docs/media/buttons/release-en.svg" height="36" alt="Releases"></a>&nbsp;&nbsp;<a href="https://t.me/danywalery"><img src="docs/media/buttons/telegram.svg" height="36" alt="Telegram @danywalery"></a>
+  <a href="https://github.com/Danywalery/ZeroIDE-MCP/releases/latest/download/ZeroIDE-MCP-Setup.exe"><img src="docs/media/buttons/download-en.svg" height="36" alt="Download ZeroIDE-MCP-Setup.exe"></a>&nbsp;&nbsp;<a href="https://danywalery.github.io/zeroide-mcp-site/"><img src="docs/media/buttons/website-en.svg" height="36" alt="ZeroIDE MCP Website"></a>&nbsp;&nbsp;<a href="https://danywalery.github.io/zeroide-mcp-site/#live"><img src="docs/media/buttons/demo-en.svg" height="36" alt="Live Demo in Browser"></a>&nbsp;&nbsp;<a href="https://github.com/Danywalery/ZeroIDE-MCP/releases/latest"><img src="docs/media/buttons/release-en.svg" height="36" alt="Releases"></a>&nbsp;&nbsp;<a href="https://t.me/danywalery"><img src="docs/media/buttons/telegram.svg" height="36" alt="Telegram @danywalery"></a>
 </p>
 
 [v0.6.1](https://github.com/Danywalery/ZeroIDE-MCP/releases/latest) · [Install](#install) · [Connections](CONNECTIONS.md) · [Security](SECURITY.md) · [Telegram @danywalery](https://t.me/danywalery) · [Русская версия](README.ru.md)
@@ -65,17 +65,17 @@ Prefer to do it by hand? Since 0.4.0 the setup wizard walks you through install 
 
 https://github.com/user-attachments/assets/bf236d57-153f-4582-bf66-d85fc6aa6133
 
-1. Open the **Releases** page of this repository and download `zeroide-mcp.zip` (not the "Source code" archives). You can compare its hash with `zeroide-mcp.zip.sha256`:
+1. Open the **Releases** page of this repository and download `ZeroIDE-MCP-Setup.exe` (not the "Source code" archives). You can compare its hash with `ZeroIDE-MCP-Setup.exe.sha256`:
    ```powershell
-   Get-FileHash .\zeroide-mcp.zip -Algorithm SHA256
+   Get-FileHash .\ZeroIDE-MCP-Setup.exe -Algorithm SHA256
    ```
-2. Extract the archive (it unpacks into a single `zeroide-mcp` folder) and start **ZeroIDE-MCP.exe** from that folder. The setup wizard opens: it explains what the app does and offers two ways in.
+2. Start the downloaded file. There is nothing to extract: it unpacks what it needs by itself and opens the setup wizard. The wizard explains what the app does and offers two ways in.
    - **Manually, with guidance.** The wizard installs everything, then asks which AI you want to connect (an agent on this PC, ChatGPT, Claude, Notion, another computer) and walks you through the connection. For a web chat it recommends ngrok and does the technical part; you only sign in to ngrok, paste the key into the app's window and approve the launch. For another computer of yours it sets up Tailscale (installs it if needed, waits for your sign-in, publishes the server inside your tailnet with Tailscale Serve). With your own domain it runs cloudflared for a Cloudflare Tunnel you create in Zero Trust. An address of your own goes in as "I already have an address".
-   - **With an AI agent on this PC.** The wizard gives you a task to paste into Claude Code, Cursor, Codex or another agent; the agent follows `AGENT_INSTALL.md` from the archive.
-   If you prefer the command line, the same installer runs with `powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\install.ps1` (add `-Update` to update an existing installation).
+   - **With an AI agent on this PC.** The wizard gives you a task to paste into Claude Code, Cursor, Codex or another agent; the agent follows `AGENT_INSTALL.md` from the package.
+   If you prefer the command line, take `zeroide-mcp.zip` from the same release (or get the same files with `ZeroIDE-MCP-Setup.exe /extract <folder>`) and run the installer yourself: `powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\install.ps1` (add `-Update` to update an existing installation).
 3. Switch MCP on in the tray when the AI needs access. To remove everything later, use **Uninstall** in Settings: it stops connections, deletes the installation folder with all tokens and logs, the Start Menu shortcut and the autostart entry. The connection wizard is always available again under **Connection**; [docs/AGENT_CONNECTIONS.md](docs/AGENT_CONNECTIONS.md) has the details for agents.
 
-The installer puts everything in `%LOCALAPPDATA%\ZeroIDE-MCP`, never prints tokens and does not switch MCP on by itself. It uses the local ports 39011 and 39012. Windows SmartScreen may warn about an unsigned app on first start; the exe is the same one published in the release.
+The installer puts everything in `%LOCALAPPDATA%\ZeroIDE-MCP`, never prints tokens and does not switch MCP on by itself. It uses the local ports 39011 and 39012. Windows SmartScreen may warn about an unsigned file when you start the setup; it is the file published in the release, and its hash can be compared as shown above.
 
 ## Repository layout
 

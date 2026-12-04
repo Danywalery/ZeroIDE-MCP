@@ -42,8 +42,8 @@ ZeroIDE checks GitHub Releases on startup and every 12 hours and shows an update
 
 ## Install
 
-1. Download **zeroide-mcp.zip** from this release, not the "Source code" archives. You can check it against **zeroide-mcp.zip.sha256**: `Get-FileHash .\zeroide-mcp.zip -Algorithm SHA256`.
-2. Extract it (it unpacks into a single `zeroide-mcp` folder) and start **ZeroIDE-MCP.exe** from that folder: the setup wizard explains the app, installs it and sets up the connection to your AI (manually with guidance, or by giving a task to an AI agent on this PC). The command line still works: `powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\install.ps1` (`-Update` for an existing installation; it keeps your settings, tokens and connections).
+1. Download **ZeroIDE-MCP-Setup.exe** from this release, not the "Source code" archives. You can check it against **ZeroIDE-MCP-Setup.exe.sha256**: `Get-FileHash .\ZeroIDE-MCP-Setup.exe -Algorithm SHA256`.
+2. Start it, there is nothing to extract: the setup wizard explains the app, installs it and sets up the connection to your AI (manually with guidance, or by giving a task to an AI agent on this PC). The command line still works with **zeroide-mcp.zip** from the same release, extracted: `powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\install.ps1` (`-Update` for an existing installation; it keeps your settings, tokens and connections).
 3. Start **ZeroIDE MCP** and switch MCP on when you want access to be available.
 
 The installer needs no administrator rights, installs to `%LOCALAPPDATA%\ZeroIDE-MCP`, downloads portable Node.js and checks its pinned SHA-256, refuses to overwrite an existing installation, never prints tokens and does not switch MCP on by itself. The tray and the server dependencies come prebuilt; nothing is compiled on your PC.
