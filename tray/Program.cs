@@ -62,7 +62,7 @@ internal sealed class TrayConfig
     public string Language { get; set; } = "en";         // en | ru
     public bool SetupCompleted { get; set; } = false;     // connect wizard finished or dismissed once
     public bool CheckUpdatesEnabled { get; set; } = true; // check GitHub Releases on startup and every 12h
-    public bool AutoUpdateEnabled { get; set; } = false;  // off by default; applies only when MCP server is off
+    public bool AutoUpdateEnabled { get; set; } = true;   // on by default for new installations; applies only when MCP server is off
 }
 
 /// <summary>Live mirror of the screenshot-archive settings for tray-side
@@ -270,7 +270,7 @@ internal sealed partial class TrayContext : ApplicationContext
         var u = new AppUpdater(
             AppContext.BaseDirectory,
             GetLogDirPath,
-            () => _state == "on" || _state == "starting",
+            () => _state == "on" || _state == "starting" || _setupWizardOpen,
             Log,
             () =>
             {
@@ -414,6 +414,8 @@ internal sealed partial class TrayContext : ApplicationContext
     }
 
     private SetupWizardForm? _setupForm;
+    // Read by the updater from its worker thread: an open connect wizard counts as busy, like a running MCP server.
+    private volatile bool _setupWizardOpen;
     /// <summary>Connect wizard: which AI, how to reach this PC, hand-off to the client. Reopenable from Connection.</summary>
     public void OpenSetupWizard(string? initialStep = null)
     {
@@ -422,8 +424,10 @@ internal sealed partial class TrayContext : ApplicationContext
             if (_setupForm == null || _setupForm.IsDisposed)
             {
                 _setupForm = new SetupWizardForm(this);
+                _setupForm.FormClosed += (_, _) => OnSetupWizardClosed();
                 if (!string.IsNullOrWhiteSpace(initialStep)) _setupForm.Navigate(initialStep);
                 _setupForm.Show();
+                _setupWizardOpen = true;
             }
             else
             {
@@ -437,6 +441,18 @@ internal sealed partial class TrayContext : ApplicationContext
     {
         if (_cfg.SetupCompleted) return;
         _cfg.SetupCompleted = true; SaveConfig();
+    }
+
+    /// <summary>Auto-update is on by default, so the app must not restart under an open connect wizard: an update found
+    /// meanwhile is downloaded and waits. Once the wizard closes (and MCP is off) the waiting update is applied.</summary>
+    private void OnSetupWizardClosed()
+    {
+        _setupWizardOpen = false;
+        if (_cfg.AutoUpdateEnabled && _updater != null && _state != "on" && _state != "starting")
+        {
+            var updater = _updater;
+            _ = Task.Delay(1200).ContinueWith(_ => updater.TryAutoApplyAfterServerStopAsync(_cfg.AutoUpdateEnabled), TaskScheduler.Default);
+        }
     }
 
     private void OnTrayIconMouseUp(object? sender, MouseEventArgs e)

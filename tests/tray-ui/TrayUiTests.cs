@@ -24,7 +24,7 @@ internal static partial class TrayUiTests
         var temp = Path.Combine(Path.GetTempPath(), "zeroide-tray-ui-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(temp);
         if (args.Length > 0) { captures = Path.GetFullPath(args[0]); Directory.CreateDirectory(captures); }
         string lang = I18n.CurrentLanguage; I18n.CurrentLanguage = "ru";
-        try { OldDesign(); Logo(); Panel(temp); GuardianCards(); ChangesFlow(temp); SettingsChanges(temp); UpdaterFlow(temp); Rooms(temp); Console.WriteLine("TOTAL TRAY UI: " + names.Count + " passed"); return 0; }
+        try { OldDesign(); Logo(); Panel(temp); GuardianCards(); ChangesFlow(temp); SettingsChanges(temp); UpdaterFlow(temp); UpdatePill(temp); Rooms(temp); Console.WriteLine("TOTAL TRAY UI: " + names.Count + " passed"); return 0; }
         catch (Exception e) { Console.Error.WriteLine("FAIL  " + e); return 1; }
         finally { I18n.CurrentLanguage = lang; try { Directory.Delete(temp, true); } catch (IOException) { } }
     }
@@ -407,10 +407,52 @@ internal static partial class TrayUiTests
             => Task.FromResult(responder(request));
     }
 
+    // A found update is announced right in the tray panel header, between the title and the MCP switch.
+    static void UpdatePill(string temp)
+    {
+        var ctx = FakeTray(Path.Combine(temp, "update-pill"));
+        using (var quiet = new TrayPopupForm(ctx, "panel"))
+        {
+            quiet.RenderToBitmapFile(Path.Combine(temp, "panel-no-update.png"));
+            Check(!quiet.CurrentTipsForTest.Any(t => t.Tip.Contains("Доступна версия", StringComparison.Ordinal)), "no update pill in the panel header while the app is up to date");
+        }
+        var demo = AppUpdater.CreateDemoUpdateSnapshot();
+        ctx.Updater.SetStateForPreview(demo);
+        using (var panel = new TrayPopupForm(ctx, "panel"))
+        {
+            string file = Path.Combine(temp, "panel-update.png");
+            panel.RenderToBitmapFile(file);
+            var pill = panel.CurrentTipsForTest.FirstOrDefault(t => t.Tip.Contains("Доступна версия " + demo.Latest!.Version, StringComparison.Ordinal));
+            Check(pill.Tip != null && pill.Rect.X >= 150f && pill.Rect.Right <= 480f - 106f && pill.Rect.Y >= 10f && pill.Rect.Bottom <= 44f, "update pill sits in the panel header between the title and the MCP switch");
+            using var bmp = new Bitmap(file);
+            float s = bmp.Width / 480f;
+            int midY = (int)((pill.Rect.Y + pill.Rect.Height / 2f) * s);
+            var inside = bmp.GetPixel((int)((pill.Rect.X + 5f) * s), midY);
+            var outside = bmp.GetPixel((int)((pill.Rect.Right + 8f) * s), midY);
+            Check(inside.B > outside.B + 12, $"update pill is tinted with the accent colour (blue {inside.B} against {outside.B} of the panel)");
+            Save(bmp, "tray-panel-update-ru");
+        }
+        ctx.Updater.SetStateForPreview(demo with { Stage = UpdateStage.Downloading, ProgressPercent = 42, Message = "Скачиваем обновление… 42%" });
+        using (var busy = new TrayPopupForm(ctx, "panel"))
+        {
+            string file = Path.Combine(temp, "panel-update-downloading.png");
+            busy.RenderToBitmapFile(file);
+            Check(busy.CurrentTipsForTest.Any(t => t.Tip == "Скачиваем обновление… 42%" && t.Rect.Bottom <= 44f), "while the update downloads the pill follows its progress");
+            using var bmp = new Bitmap(file); Save(bmp, "tray-panel-update-downloading-ru");
+        }
+        ctx.Updater.SetStateForPreview(demo);
+        using (var mini = new TrayPopupForm(ctx, "mini"))
+        {
+            string file = Path.Combine(temp, "mini-update.png");
+            mini.RenderToBitmapFile(file);
+            using var bmp = new Bitmap(file); Save(bmp, "tray-mini-update-ru");
+        }
+    }
+
     static void UpdaterFlow(string temp)
     {
         var defCfg = new TrayConfig();
-        Check(defCfg.CheckUpdatesEnabled && !defCfg.AutoUpdateEnabled, "update defaults: auto-check is ON, auto-install is OFF");
+        Check(defCfg.CheckUpdatesEnabled && defCfg.AutoUpdateEnabled, "update defaults: auto-check and auto-install are ON for new installations");
         Check(AppUpdater.RepoOwner == "Danywalery" && AppUpdater.RepoName == "ZeroIDE-MCP", "updater targets Danywalery/ZeroIDE-MCP");
 
         // SemVer comparison

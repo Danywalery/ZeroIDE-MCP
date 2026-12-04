@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Update pill in the tray panel.** When a newer release is found, the panel header shows **Update available** between the title and the MCP switch. It follows the update: **Updating… 42%**, **Update ready**, **Installing…**. One click opens **Settings → About**, where the update is installed. The mini panel adds “· update” to its status line.
+
+### Changed
+
+- **Auto-update is on by default for new installations.** A found update is downloaded, checked against its SHA-256 and installed while the MCP server is off; the app then restarts. Existing installations keep the setting they already have (**Settings → About**).
+- **No restart in the middle of the setup wizard.** An open connect wizard now counts as busy, like a running MCP server: the update waits and is applied after the wizard is closed.
+
 ## 0.6.1 — 2026-11-30
 
 A fix release: tools you switch off in **Settings → Tools** now really stay off.

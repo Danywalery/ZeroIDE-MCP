@@ -37,7 +37,7 @@ The Node.js suites copy the server to a temporary folder and use free ports, a f
 | `.\tests\installer-smoke.ps1` | 20 | installer and package contract |
 | `.\tests\onboarding-helpers.ps1` | 57 | onboarding helper scripts against a temporary MCP server |
 | `dotnet run --project tests/connections-runtime/RuntimeTests.csproj -c Release -- output/renders` | 80 | tray connection runtime; renders UI states to `output/renders` |
-| `dotnet run --project tests/tray-ui/TrayUiTests.csproj -c Release -- output/tray-ui` | 53 | tray palette and logo, message banner with **Open**, risk and diff approval cards, Settings → Changes and undo; renders to `output/tray-ui` |
+| `dotnet run --project tests/tray-ui/TrayUiTests.csproj -c Release -- output/tray-ui` | 136 | tray palette and logo, message banner with **Open**, risk and diff approval cards, Settings → Changes and undo, updater flow and the update pill in the panel header; renders to `output/tray-ui` |
 
 CI (`.github/workflows/ci.yml`) runs all of them on every push and pull request.
 

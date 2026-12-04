@@ -376,6 +376,8 @@ internal sealed partial class TrayPopupForm : Form
             sub += I18n.T(" · 📁 1 folder", " · 📁 1 папка");
         else if (_ctx.SessionDeadline.HasValue)
             sub += I18n.Format(" · until {0:HH:mm}", " · до {0:HH:mm}", _ctx.SessionDeadline.Value);
+        else if (_ctx.Updater.State.HasUpdate)
+            sub += I18n.T(" · update", " · обновление");
         Theme.DrawText(g, sub, Theme.Small, TextSec, new RectangleF(38f, 31f, textW, 19f));
 
         // Toggle switch
@@ -472,6 +474,7 @@ internal sealed partial class TrayPopupForm : Form
         Theme.DrawText(g, Theme.ProductName, PanelTypography.Get(14.5f, true), TextPri, new RectangleF(53, 14, PanelWidth - 182, 24));
         bool isOn = _ctx.CurrentState is "on" or "starting";
         var toggle = new RectangleF(PanelWidth - 106, 15, 44, 24);
+        DrawUpdatePill(g, 53f + Theme.MeasureText(g, Theme.ProductName, PanelTypography.Get(14.5f, true)).Width + 12f, toggle.X - 10f);
         Theme.DrawToggle(g, new RectangleF(toggle.X + 3, toggle.Y + 1, 38, 22), isOn, toggle.Contains(_mousePos), false, Theme.Accent);
         _tips.Add((toggle, isOn ? I18n.T("Turn MCP off", "Выключить MCP") : I18n.T("Turn MCP on", "Включить MCP")));
         _hits.Add((toggle, () => { if (isOn) _ctx.StopServerFromUi("disabled from panel"); else _ctx.StartServerFromUi(null); Invalidate(); }));
@@ -480,6 +483,36 @@ internal sealed partial class TrayPopupForm : Form
         Theme.DrawIcon(g, IconKind.Close, new RectangleF(close.X + 9, close.Y + 8, 16, 16), TextSec);
         _tips.Add((close, I18n.T("Close panel · Esc", "Закрыть панель · Esc")));
         _hits.Add((close, Close));
+    }
+
+    /// <summary>Header pill between the title and the MCP switch: a newer release was found (or is being downloaded,
+    /// or waits for MCP to be switched off). One click opens Settings → About, where the update is installed.</summary>
+    private void DrawUpdatePill(Graphics g, float left, float right)
+    {
+        var upd = _ctx.Updater.State;
+        if (!upd.HasUpdate || upd.Latest == null) return;
+        string label = upd.Stage switch
+        {
+            UpdateStage.Downloading => I18n.Format("Updating… {0}%", "Обновление… {0}%", upd.ProgressPercent),
+            UpdateStage.Installing => I18n.T("Installing…", "Установка…"),
+            UpdateStage.ReadyToInstall or UpdateStage.WaitingForServerOff => I18n.T("Update ready", "Обновление готово"),
+            _ => I18n.T("Update available", "Доступно обновление"),
+        };
+        var font = PanelTypography.Get(11.5f, true);
+        const float height = 24f, icon = 13f, padLeft = 9f, gap = 6f, padRight = 11f;
+        float width = Math.Min(right - left, padLeft + icon + gap + (float)Math.Ceiling(Theme.MeasureText(g, label, font).Width) + padRight);
+        if (width < 64f) return;
+        var pill = new RectangleF(left, 15f, width, height);
+        bool hover = pill.Contains(_mousePos);
+        Theme.FillRound(g, pill, height / 2f, hover ? Theme.WithAlpha(Theme.Accent, 64) : Theme.AccentSubtle);
+        Theme.StrokeRound(g, pill, height / 2f, Theme.WithAlpha(Theme.Accent, hover ? 170 : 110));
+        Theme.DrawIcon(g, IconKind.Refresh, new RectangleF(pill.X + padLeft, pill.Y + (height - icon) / 2f, icon, icon), Theme.AccentText);
+        Theme.DrawText(g, label, font, Theme.AccentText, new RectangleF(pill.X + padLeft + icon + gap, pill.Y, pill.Width - padLeft - icon - gap - padRight + 2f, height));
+        string tip = upd.Stage == UpdateStage.Available || string.IsNullOrWhiteSpace(upd.Message)
+            ? I18n.Format("Version {0} is available. Click to open Updates.", "Доступна версия {0}. Нажмите, чтобы открыть обновления.", upd.Latest.Version)
+            : upd.Message;
+        _tips.Add((pill, tip));
+        _hits.Add((pill, () => { Close(); _ctx.OpenSettingsWindow("about"); }));
     }
 
     private void DrawStatusCard(Graphics g, RectangleF r)
