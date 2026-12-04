@@ -21,10 +21,12 @@ internal static partial class TrayUiTests
     [STAThread] static int Main(string[] args)
     {
         Application.SetHighDpiMode(HighDpiMode.SystemAware); Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+        // Not a test: sends the two real signals to a collector of one's own (see docs/USAGE_STATS.md).
+        if (args.Length >= 2 && args[0] == "--usage-live") return UsageLive(args[1]);
         var temp = Path.Combine(Path.GetTempPath(), "zeroide-tray-ui-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(temp);
         if (args.Length > 0) { captures = Path.GetFullPath(args[0]); Directory.CreateDirectory(captures); }
         string lang = I18n.CurrentLanguage; I18n.CurrentLanguage = "ru";
-        try { OldDesign(); Logo(); Panel(temp); GuardianCards(); ChangesFlow(temp); SettingsChanges(temp); UpdaterFlow(temp); UpdatePill(temp); Rooms(temp); Console.WriteLine("TOTAL TRAY UI: " + names.Count + " passed"); return 0; }
+        try { OldDesign(); Logo(); Panel(temp); GuardianCards(); ChangesFlow(temp); SettingsChanges(temp); UpdaterFlow(temp); UpdatePill(temp); UsageStats(temp); Rooms(temp); Console.WriteLine("TOTAL TRAY UI: " + names.Count + " passed"); return 0; }
         catch (Exception e) { Console.Error.WriteLine("FAIL  " + e); return 1; }
         finally { I18n.CurrentLanguage = lang; try { Directory.Delete(temp, true); } catch (IOException) { } }
     }

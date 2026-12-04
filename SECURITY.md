@@ -26,6 +26,10 @@ Do not open a public issue. Report it privately through the Security tab of this
 - The legacy `MCP_TOKEN` is a long-lived secret stored in plain text. Prefer registry tokens or OAuth, and rotate it if it was ever pasted somewhere.
 - The installer downloads Node.js from nodejs.org and checks a pinned SHA-256 before unpacking it. The release package and the tray app are not code-signed yet, so Windows SmartScreen may warn.
 
+## Anonymous usage statistics
+
+The tray app tells the project once a day that it is in use: at most two small requests with the app and Windows version, the language, the country from Windows settings, the kind of connection and whether this is the first signal this week or month. There are no identifiers, file names, commands, addresses or tokens in them, and the collector does not store IP addresses. Every value comes from a short fixed list or a strict pattern inside the app, so nothing an agent does can add to a signal. An installation that was never asked shows a notice first and sends nothing for 24 hours; the switch is in **Settings → About**. The full list of fields and how to check it yourself: [docs/USAGE_STATS.md](docs/USAGE_STATS.md).
+
 ## Keeping secrets safe on your PC
 
 These files grant access to the PC or to your server: `%LOCALAPPDATA%\ZeroIDE-MCP\server\config.env`, `tokens.json`, `oauth.json`, `tunnel_key` (SSH key for the tunnel). `tray-config.json` holds the connection settings. Backups and copies of an installation contain the same files. Do not keep copies inside project folders, archives, chats or cloud-synced folders, and keep them out of git (`.gitignore` excludes these names).

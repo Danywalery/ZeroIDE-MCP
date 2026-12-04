@@ -81,7 +81,7 @@ jobs:
           Copy-Item AGENT_INSTALL.md, agent-manifest.json, LICENSE, THIRD_PARTY_NOTICES.md staging/
           New-Item -ItemType Directory -Force -Path staging/tools, staging/docs | Out-Null
           Copy-Item tools/Configure-Connection.ps1, tools/Onboarding.Common.ps1, tools/Onboarding.Ngrok.ps1, tools/Test-LocalMcp.ps1, tools/Setup-Ngrok.ps1, tools/Onboarding.Tailscale.ps1, tools/Setup-Tailscale.ps1, tools/Onboarding.Cloudflare.ps1, tools/Setup-Cloudflare.ps1 staging/tools/
-          Copy-Item docs/AGENT_CONNECTIONS.md, docs/RELEASE_NOTES.md staging/docs/
+          Copy-Item docs/AGENT_CONNECTIONS.md, docs/RELEASE_NOTES.md, docs/USAGE_STATS.md staging/docs/
           Copy-Item server/package.json, server/package-lock.json, server/tokens-cli.mjs, server/config.env.example staging/server/
           Copy-Item server/node_modules staging/server/node_modules -Recurse
           # The exe sits at the root: started from there it opens the setup wizard, which runs installer/install.ps1.
@@ -92,7 +92,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          foreach ($path in @('AGENT_INSTALL.md','agent-manifest.json','LICENSE','THIRD_PARTY_NOTICES.md','tools/Configure-Connection.ps1','tools/Onboarding.Common.ps1','tools/Onboarding.Ngrok.ps1','tools/Test-LocalMcp.ps1','tools/Setup-Ngrok.ps1','tools/Onboarding.Tailscale.ps1','tools/Setup-Tailscale.ps1','tools/Onboarding.Cloudflare.ps1','tools/Setup-Cloudflare.ps1','docs/AGENT_CONNECTIONS.md','server/server.mjs','server/node_modules/@modelcontextprotocol/sdk/package.json','ZeroIDE-MCP.exe','installer/install.ps1')) {
+          foreach ($path in @('AGENT_INSTALL.md','agent-manifest.json','LICENSE','THIRD_PARTY_NOTICES.md','tools/Configure-Connection.ps1','tools/Onboarding.Common.ps1','tools/Onboarding.Ngrok.ps1','tools/Test-LocalMcp.ps1','tools/Setup-Ngrok.ps1','tools/Onboarding.Tailscale.ps1','tools/Setup-Tailscale.ps1','tools/Onboarding.Cloudflare.ps1','tools/Setup-Cloudflare.ps1','docs/AGENT_CONNECTIONS.md','docs/USAGE_STATS.md','server/server.mjs','server/node_modules/@modelcontextprotocol/sdk/package.json','ZeroIDE-MCP.exe','installer/install.ps1')) {
             if (-not (Test-Path (Join-Path staging $path))) { throw "Package is missing $path" }
           }
           $errors = $null

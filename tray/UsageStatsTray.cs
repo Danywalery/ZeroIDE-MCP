@@ -19,10 +19,13 @@ internal sealed partial class TrayContext
     /// <summary>Reports only when the owner's switch is on and the owner has been told (installer checkbox or the one-time notice).</summary>
     internal UsagePulse UsageStats => _usagePulse ??= new UsagePulse(
         AppContext.BaseDirectory.TrimEnd('\\', '/'), UsagePulse.ResolveEndpoint(Environment.GetEnvironmentVariable),
-        () => _cfg.UsageStatsEnabled && _cfg.UsageStatsNoticeShown, UsageConnectionKind, () => _cfg.Language, Log);
+        () => UsageStatsAllowed, UsageConnectionKind, () => _cfg.Language, Log);
 
     /// <summary>False for a copy that never reports whatever the switch says (a development instance).</summary>
     internal bool UsageStatsCanSend => UsageStats.CanSend;
+
+    /// <summary>The two things a pulse needs: the owner's switch is on, and the owner has been told about it.</summary>
+    internal bool UsageStatsAllowed => _cfg.UsageStatsEnabled && _cfg.UsageStatsNoticeShown;
 
     /// <summary>How this PC is reachable, as one word from a short list. The address stays here: only the word is reported.</summary>
     internal string UsageConnectionKind()

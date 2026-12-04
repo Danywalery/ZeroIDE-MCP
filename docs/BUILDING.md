@@ -34,17 +34,19 @@ The Node.js suites copy the server to a temporary folder and use free ports, a f
 | `node tests/guardian-v05.mjs` | 72 | self-protection, risk ratings and approvals, change history and undo, `file_ops`, `system_info`, `read_image`, `edit_file` batches |
 | `dotnet run --project tests/connections-v2/Tests.csproj -c Release` | 45 | connection registry |
 | `.\tests\connections-v2\cli-smoke.ps1` | 8 | connection CLI; build it first with `dotnet build tools/ConnectionCtl/ConnectionCtl.csproj -c Release` |
-| `.\tests\installer-smoke.ps1` | 20 | installer and package contract |
+| `.\tests\installer-smoke.ps1` | 29 | installer and package contract; real runs into a temp folder for `-UsageStats`, an update and a migration |
 | `.\tests\onboarding-helpers.ps1` | 57 | onboarding helper scripts against a temporary MCP server |
 | `dotnet run --project tests/connections-runtime/RuntimeTests.csproj -c Release -- output/renders` | 80 | tray connection runtime; renders UI states to `output/renders` |
-| `dotnet run --project tests/tray-ui/TrayUiTests.csproj -c Release -- output/tray-ui` | 136 | tray palette and logo, message banner with **Open**, risk and diff approval cards, Settings → Changes and undo, updater flow and the update pill in the panel header; renders to `output/tray-ui` |
+| `dotnet run --project tests/tray-ui/TrayUiTests.csproj -c Release -- output/tray-ui` | 196 | tray palette and logo, message banner with **Open**, risk and diff approval cards, Settings → Changes and undo, updater flow and the update pill in the panel header, anonymous usage statistics (rules, the request on the wire, notice, switch, wizard checkbox); renders to `output/tray-ui` |
 
 CI (`.github/workflows/ci.yml`) runs all of them on every push and pull request.
 
 If you run tests from a shell started by the tray (for example from an AI session that uses ZeroIDE MCP itself), clear `MCP_*`, `TRAY_*`, `PORT` and `PROJECT_DIR` first. The Node.js suites already build a clean environment for the servers they start.
 
+To see the two real signals of your build arrive, start a collector of your own and run `dotnet run --project tests/tray-ui/TrayUiTests.csproj -c Release -- --usage-live http://127.0.0.1:8790/v1/app`. It refuses the project's real collector (see [USAGE_STATS.md](USAGE_STATS.md)).
+
 ## Releases
 
 Pushing a tag that starts with `v` runs `.github/workflows/release.yml`. It builds the tray, installs the server dependencies, reruns the tests, stages the package and publishes `zeroide-mcp.zip` with its `.sha256` as a GitHub release. Tags with a hyphen, such as `v0.3.0-rc.1`, become pre-releases. Running the workflow manually creates a `dev-<run number>` release. The release text comes from `docs/RELEASE_NOTES.md`; update it and `CHANGELOG.md` before tagging.
 
-The package contains `AGENT_INSTALL.md`, `agent-manifest.json`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `installer/`, `tools/`, `docs/AGENT_CONNECTIONS.md`, `docs/RELEASE_NOTES.md`, `server/` (server, token CLI and dependencies) and `tray/build/ZeroIDE-MCP.exe`. Machine-local state (`config.env`, `tokens.json`, `oauth.json`, tunnel keys) is never packaged; the workflow checks this.
+The package contains `AGENT_INSTALL.md`, `agent-manifest.json`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `installer/`, `tools/`, `docs/AGENT_CONNECTIONS.md`, `docs/RELEASE_NOTES.md`, `docs/USAGE_STATS.md`, `server/` (server, token CLI and dependencies) and `tray/build/ZeroIDE-MCP.exe`. Machine-local state (`config.env`, `tokens.json`, `oauth.json`, tunnel keys) is never packaged; the workflow checks this.

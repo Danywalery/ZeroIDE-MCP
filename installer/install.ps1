@@ -238,6 +238,7 @@ if ($SshTarget -ne '') {
 
 if (($Update -or $MigrateFrom) -and (Test-Path (Join-Path $dest "tray-config.json"))) {
     Step "tray-config.json kept"
+    if ($UsageStats) { Write-Host "-UsageStats is taken by a fresh installation only: this one keeps its settings. The switch is in the app: Settings -> About." -ForegroundColor Yellow }
 } else {
 Step "tray-config.json"
 $trayCfg = @{
