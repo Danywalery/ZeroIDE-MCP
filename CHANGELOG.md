@@ -5,7 +5,7 @@
 ### Added
 
 - **Update pill in the tray panel.** When a newer release is found, the panel header shows **Update available** between the title and the MCP switch. It follows the update: **Updating… 42%**, **Update ready**, **Installing…**. One click opens **Settings → About**, where the update is installed. The mini panel adds “· update” to its status line.
-- **Anonymous usage statistics, with a switch.** Once a day the app reports that it is in use: app and Windows version, language, country from Windows settings and the kind of connection. No identifiers, file names, commands or addresses; IP addresses are not stored. The setup wizard asks with a small ticked checkbox on the install step, **Settings → About** has the switch and shows both requests word for word, and `install.ps1` takes `-UsageStats on|off`. An installation that was never asked sees a notice first and sends nothing for 24 hours. Everything that is sent: [docs/USAGE_STATS.md](docs/USAGE_STATS.md).
+- Anonymous statistics on the number of users.
 
 ### Changed
 

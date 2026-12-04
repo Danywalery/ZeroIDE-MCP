@@ -6,7 +6,7 @@ Once a day ZeroIDE MCP tells the project that it is in use. This page lists ever
 
 ## Why it exists
 
-GitHub shows how many times a release was downloaded and nothing after that. Do people keep the app? Which Windows and which kind of connection do they use, in which language? These numbers decide what gets tested and fixed first. Totals such as "installations active this week" may be published or shown to sponsors. They are totals: there is nothing in them about a single installation.
+GitHub shows how many times a release was downloaded and nothing after that. Do people keep the app? Which Windows and which kind of connection do they use, in which language? These numbers decide what gets tested and fixed first. Totals such as "installations active this week" may be published. They are totals: there is nothing in them about a single installation.
 
 ## What is sent
 
@@ -94,7 +94,7 @@ Nothing else in the app depends on this switch.
 
 ### Зачем это нужно
 
-GitHub показывает, сколько раз скачали релиз, и больше ничего. Остаются ли люди с приложением? На какой Windows оно работает, с каким способом подключения, на каком языке? От этих чисел зависит, что проверять и чинить в первую очередь. Итоги вроде «установок, активных за неделю» могут быть опубликованы или показаны спонсорам. Это именно итоги: об отдельной установке в них ничего нет.
+GitHub показывает, сколько раз скачали релиз, и больше ничего. Остаются ли люди с приложением? На какой Windows оно работает, с каким способом подключения, на каком языке? От этих чисел зависит, что проверять и чинить в первую очередь. Итоги вроде «установок, активных за неделю» могут быть опубликованы. Это именно итоги: об отдельной установке в них ничего нет.
 
 ### Что отправляется
 

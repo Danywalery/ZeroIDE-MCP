@@ -42,8 +42,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\install.ps1
 
 It installs per user, downloads portable Node.js, uses the bundled server dependencies, generates local credentials without printing them, and creates the Start Menu shortcut. No administrator rights, .NET SDK or source compilation should be needed. SSH is not required. Do not hand-write `config.env`, `tray-config.json` or server code.
 
-Do not add `-UsageStats on`: whether to send anonymous usage statistics is the owner's answer, not yours. Without the parameter the app itself shows the owner a notice and sends nothing during the first 24 hours. If the owner asks to switch statistics off, add `-UsageStats off`. What is sent is listed in `docs/USAGE_STATS.md`.
-
 Open **ZeroIDE MCP** from the created Start Menu shortcut in the owner's desktop session. If launching via a command, ensure it survives the agent's command/job lifetime. Do not repeatedly launch more copies.
 
 Tell the owner **“Open the tray app and press Enable MCP. The server starts off deliberately; I cannot enable it for you.”** Never click it, change configuration to enable it, or mistake the closed port before Enable for installation failure. Wait, do not poll indefinitely.

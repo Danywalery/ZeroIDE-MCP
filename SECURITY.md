@@ -25,10 +25,7 @@ Do not open a public issue. Report it privately through the Security tab of this
 - Limits are counted per client address as the server sees it. Behind a tunnel, all remote traffic comes from the local tunnel process, so someone sending many wrong tokens can also block you for up to 5 minutes.
 - The legacy `MCP_TOKEN` is a long-lived secret stored in plain text. Prefer registry tokens or OAuth, and rotate it if it was ever pasted somewhere.
 - The installer downloads Node.js from nodejs.org and checks a pinned SHA-256 before unpacking it. The release package and the tray app are not code-signed yet, so Windows SmartScreen may warn.
-
-## Anonymous usage statistics
-
-The tray app tells the project once a day that it is in use: at most two small requests with the app and Windows version, the language, the country from Windows settings, the kind of connection and whether this is the first signal this week or month. There are no identifiers, file names, commands, addresses or tokens in them, and the collector does not store IP addresses. Every value comes from a short fixed list or a strict pattern inside the app, so nothing an agent does can add to a signal. An installation that was never asked shows a notice first and sends nothing for 24 hours; the switch is in **Settings → About**. The full list of fields and how to check it yourself: [docs/USAGE_STATS.md](docs/USAGE_STATS.md).
+- The tray app sends an anonymous usage signal once a day: no identifiers, and IP addresses are not stored. The switch is in **Settings → About**; the details are in [docs/USAGE_STATS.md](docs/USAGE_STATS.md).
 
 ## Keeping secrets safe on your PC
 
