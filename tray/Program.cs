@@ -388,6 +388,8 @@ internal sealed partial class TrayContext : ApplicationContext
             return;
         }
         if (!demoUpdate) StartUsageStats();
+        // A package that ZeroIDE-MCP-Setup.exe left behind is removed a day later (SetupLaunch.RemoveStaleSetupPackage).
+        if (!demoUpdate) _ = Task.Run(() => SetupLaunch.RemoveStaleSetupPackage());
         if (Array.IndexOf(bootArgs, "--auto-start") >= 0)
         {
             var autoTimer = new System.Windows.Forms.Timer { Interval = 450 };

@@ -5,7 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../assets/zeroide-logo.ico" LogicalName="ZeroIDE.Logo.ico"/>
-    <Compile Include="TrayUiTests.cs"/><Compile Include="GuardianCardTests.cs"/><Compile Include="ChangesTests.cs"/><Compile Include="UsageStatsTests.cs"/>
+    <Compile Include="TrayUiTests.cs"/><Compile Include="GuardianCardTests.cs"/><Compile Include="ChangesTests.cs"/><Compile Include="UsageStatsTests.cs"/><Compile Include="SetupProgramTests.cs"/>
     <Compile Include="../../tray/**/*.cs" Exclude="../../tray/obj/**;../../tray/bin/**;../../tray/build/**"/>
     <PackageReference Include="System.Management" Version="8.0.0"/>
   </ItemGroup>

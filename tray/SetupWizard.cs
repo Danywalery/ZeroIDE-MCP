@@ -22,6 +22,39 @@ internal static class SetupLaunch
     public static bool HasUnfinishedInstall => Directory.Exists(InstallDir) && !IsInstalled;
     public static string ExeDir => AppContext.BaseDirectory.TrimEnd('\\', '/');
 
+    // ZeroIDE-MCP-Setup.exe (setup\Program.cs) unpacks the release package into SetupDir, next to the installation
+    // folder, and starts this exe from there. The three names below are the same in that program.
+    public static string SetupDir => Path.Combine(LocalRoot, "ZeroIDE-Setup");
+    /// <summary>Put into the unpacked folder by the Setup program: the folder is its own and goes away when the wizard closes.</summary>
+    public const string SetupMarker = ".zeroide-setup";
+    /// <summary>Asks the Setup program to leave the folder alone: an agent is going to install from it.</summary>
+    public const string SetupKeep = ".keep";
+
+    /// <summary>The owner hands the package to an agent. Unpacked by the Setup program, it would vanish as soon as this wizard closes, so it is told to stay.</summary>
+    public static void KeepSetupPackage(string packageRoot)
+    {
+        try { if (File.Exists(Path.Combine(packageRoot, SetupMarker))) File.WriteAllText(Path.Combine(packageRoot, SetupKeep), ""); } catch { }
+    }
+
+    /// <summary>A package the Setup program left behind (an agent installed from it, or the PC went off half-way) is removed a day later.
+    /// Only a folder with the Setup program's own mark is touched, and never while a setup wizard is open.</summary>
+    public static bool RemoveStaleSetupPackage(string? setupDir = null, DateTime? utcNow = null)
+    {
+        bool removed = false;
+        foreach (string dir in new[] { setupDir ?? SetupDir, (setupDir ?? SetupDir) + ".old" })
+        {
+            try
+            {
+                string mark = Path.Combine(dir, SetupMarker);
+                if (!File.Exists(mark) || (utcNow ?? DateTime.UtcNow) - File.GetLastWriteTimeUtc(mark) < TimeSpan.FromHours(24)) continue;
+                if (Mutex.TryOpenExisting("ZeroIDE-MCP.Setup", out var wizard)) { wizard.Dispose(); continue; }
+                Directory.Delete(dir, true); removed = true;
+            }
+            catch { }
+        }
+        return removed;
+    }
+
     /// <summary>Installed (or deliberately portable) copies keep tray-config.json next to the exe.</summary>
     public static bool IsInstalledLocation()
     {
@@ -528,6 +561,8 @@ internal sealed partial class SetupWizardForm : Form
     {
         Head("Task for your agent", "Задание для агента", "Paste it into the chat of an agent running on this computer.", "Вставь его в чат агента, запущенного на этом компьютере.");
         string manual = Path.Combine(_packageRoot, "AGENT_INSTALL.md");
+        // The agent is about to read this package. If ZeroIDE-MCP-Setup.exe unpacked it, it must outlive this window.
+        SetupLaunch.KeepSetupPackage(_packageRoot);
         string prompt = I18n.T(
             "Read the file " + manual + " and guide me through installing ZeroIDE MCP on this computer. Follow that instruction exactly, use the shipped scripts, explain in plain language and ask one question at a time.",
             "Прочитай файл " + manual + " и проведи меня через установку ZeroIDE MCP на этот компьютер. Делай всё строго по этой инструкции, используй готовые скрипты из пакета, объясняй простыми словами и задавай по одному вопросу за раз.");
@@ -575,7 +610,7 @@ internal sealed partial class SetupWizardForm : Form
             : I18n.T("An earlier build was found in ", "Найдена прежняя сборка в ") + Dir(SetupLaunch.LegacyInstallDir) + I18n.T(": its settings, access tokens, connection address and logs move into this installation; the old folder is then removed.", ": её настройки, токены доступа, адрес подключения и журнал переедут в эту установку; старая папка затем будет удалена."),
             legacyRunning ? "current" : "done"));
         items.AddRange([
-            new(missing.Length == 0 ? I18n.T("Package files are complete", "Файлы пакета на месте") : I18n.T("Package is incomplete: ", "В пакете не хватает: ") + string.Join(", ", missing) + I18n.T(". Download zeroide-mcp.zip from Releases (not “Source code”).", ". Скачай zeroide-mcp.zip со страницы Releases (не «Source code»)."), missing.Length == 0 ? "done" : "current"),
+            new(missing.Length == 0 ? I18n.T("Package files are complete", "Файлы пакета на месте") : I18n.T("Package is incomplete: ", "В пакете не хватает: ") + string.Join(", ", missing) + I18n.T(". Download ZeroIDE-MCP-Setup.exe from Releases (not “Source code”).", ". Скачай ZeroIDE-MCP-Setup.exe со страницы Releases (не «Source code»)."), missing.Length == 0 ? "done" : "current"),
             new(ports ? I18n.T("Ports 39011 and 39012 are free", "Порты 39011 и 39012 свободны") : I18n.T("Port 39011 or 39012 is busy. Close the program that uses it (or an older ZeroIDE MCP) and come back.", "Порт 39011 или 39012 занят. Закрой программу, которая его использует (или старый ZeroIDE MCP), и вернись сюда."), ports ? "done" : "current"),
             new(running ? I18n.T("Close ZeroIDE MCP first: tray icon → Exit.", "Сначала закрой ZeroIDE MCP: иконка в трее → Выход.") : !update && SetupLaunch.HasUnfinishedInstall ? I18n.T("An unfinished installation was found in ", "Найдена незавершённая установка в ") + Dir(SetupLaunch.InstallDir) + I18n.T("; it will be completed.", "; она будет завершена.") : I18n.T("Folder: ", "Папка: ") + Dir(SetupLaunch.InstallDir), running ? "current" : "done"),
             new(I18n.T("Internet is needed once, to download Node.js (about 30 MB) from nodejs.org", "Интернет нужен один раз: скачать Node.js (около 30 МБ) с nodejs.org"), "todo")]);

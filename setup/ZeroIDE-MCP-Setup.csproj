@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The program at the front of ZeroIDE-MCP-Setup.exe (see Program.cs). setup\build-setup.ps1 builds it and attaches the release package. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- .NET Framework 4.6.2 is a part of Windows 10 (since 1607) and Windows 11: the program runs on a PC where nothing else is installed yet. -->
+    <TargetFramework>net462</TargetFramework>
+    <LangVersion>7.3</LangVersion>
+    <AssemblyName>ZeroIDE-MCP-Setup</AssemblyName>
+    <RootNamespace>ZeroIDE.Setup</RootNamespace>
+    <ApplicationIcon>../assets/zeroide-logo.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- One version for the whole product: it is written in the tray project. -->
+    <Version>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../tray/ZeroIDE-MCP.csproj')), '&lt;Version&gt;([^&lt;]+)&lt;/Version&gt;').Groups[1].Value)</Version>
+    <Product>ZeroIDE MCP</Product>
+    <AssemblyTitle>ZeroIDE MCP Setup</AssemblyTitle>
+    <Description>ZeroIDE MCP Setup</Description>
+    <Company>ZeroIDE MCP</Company>
+    <Copyright>MIT No Attribution</Copyright>
+    <!-- A single file: no .config, no .pdb, no folder per framework. -->
+    <GenerateSupportedRuntime>false</GenerateSupportedRuntime>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <DebugType>none</DebugType>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release'">true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.IO.Compression" />
+    <EmbeddedResource Include="../assets/zeroide-logo.ico" LogicalName="ZeroIDE.Logo.ico" />
+  </ItemGroup>
+
+</Project>

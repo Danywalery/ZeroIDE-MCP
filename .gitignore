@@ -34,3 +34,4 @@ connections-v2.json*
 oauth.json
 audit.jsonl
 journal.jsonl
+setup/build/
