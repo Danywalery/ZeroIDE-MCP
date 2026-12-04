@@ -42,10 +42,15 @@ internal sealed partial class SettingsForm : Form
     private string _tgFeedback = "";
     private DateTime _swarmPromptCopiedAt = DateTime.MinValue;
     internal Func<bool>? ConfirmDisableCriticalForTests = null;
+    /// <summary>Test hook: the second line of the «update available» banner as it was last drawn.</summary>
+    internal string UpdateBannerTextForTests { get; private set; } = "";
 
     private List<ActiveGrantItem> _activeGrants = new();
     private List<AuditRowItem> _auditItems = new();
     private readonly List<HitZone> _hitZones = new();
+    // «New» dots (NewPlaces): the places whose dot has been on screen during this visit to the section.
+    private readonly HashSet<string> _newShown = new();
+    private RectangleF _contentClip;
     private readonly System.Windows.Forms.Timer _liveTimer = new() { Interval = 1500 };
 
     // ZeroIDE palette (mapped onto Theme tokens)
@@ -149,7 +154,7 @@ internal sealed partial class SettingsForm : Form
             }
         };
         _liveTimer.Start();
-        FormClosed += (_, _) => _liveTimer.Stop();
+        FormClosed += (_, _) => { _liveTimer.Stop(); LeaveSection(); };
         Shown += (_, _) => { if (_activeSection == "changes") LoadChanges(force: true); };
     }
 
@@ -166,6 +171,7 @@ internal sealed partial class SettingsForm : Form
 
     public void NavigateToSection(string section)
     {
+        if (section != _activeSection) LeaveSection();
         _perms = PermissionsStore.Load();
         _activeSection = section;
         _scrollY = 0;
@@ -177,6 +183,27 @@ internal sealed partial class SettingsForm : Form
         Activate();
         BringToFront();
         Invalidate();
+    }
+
+    /// <summary>The owner leaves the section or closes the window: the «new» dots that have been on screen go out (NewPlaces).</summary>
+    internal void LeaveSection()
+    {
+        if (_newShown.Count == 0) return;
+        _ctx.NewDots.MarkSeen(_newShown);
+        _newShown.Clear();
+    }
+
+    /// <summary>Test hook: the «new» places whose dot has been on screen since the section was opened.</summary>
+    internal IReadOnlyCollection<string> NewShownForTests => _newShown;
+
+    /// <summary>A «new» dot at a place the running version brought (NewPlaces). It is drawn until the owner has seen the
+    /// place: a dot that has been on screen goes out when the section is left. badge: on the corner of a button, with a rim.</summary>
+    private bool DrawNewDot(Graphics g, string key, float cx, float cy, bool badge = false)
+    {
+        if (!_ctx.NewDots.IsNew(key)) return false;
+        Theme.DrawNewDot(g, new PointF(cx, cy), 4f, badge ? ColCardBg : null);
+        if (_contentClip.Contains(cx, cy)) _newShown.Add(key);
+        return true;
     }
 
     private async Task RefreshGrantsAsync()
@@ -368,14 +395,17 @@ internal sealed partial class SettingsForm : Form
             else if (hover) Theme.FillRound(g, row, 10, Theme.HoverOverlay);
             Theme.DrawIcon(g, GlyphToIcon(item.IconKind), new RectangleF(24, y + 11, 18, 18), selected ? Theme.AccentText : Theme.TextTertiary, 1.7f);
             bool showUpdateDot = item.Id == "about" && _ctx.Updater.State.HasUpdate;
-            float labelW = showUpdateDot ? SidebarWidth - 96 : SidebarWidth - 72;
+            bool showNewDot = _ctx.NewDots.SectionHasNew(item.Id); // the section holds something new in this version (NewPlaces)
+            float labelW = SidebarWidth - 72 - (showUpdateDot ? 24 : 0) - (showNewDot ? 22 : 0);
             var navFont = UiFont(10.125f, selected);
             Theme.DrawText(g, item.Title, navFont, selected ? ColTextPrimary : ColTextSecondary, new RectangleF(54, y, labelW, 40));
             if (item.Beta) BetaBadge.Draw(g, 54f + Theme.MeasureText(g, item.Title, navFont).Width + 8f, y + 20f, 19f);
             if (showUpdateDot)
                 Theme.DrawStatusDot(g, new PointF(SidebarWidth - 26f, y + 20f), 4f, ColBlue, halo: true);
+            if (showNewDot)
+                Theme.DrawNewDot(g, new PointF(SidebarWidth - (showUpdateDot ? 48f : 26f), y + 20f));
             string id = item.Id;
-            _hitZones.Add(new(row, "nav_" + id, () => NavigateToSection(id)));
+            _hitZones.Add(new(row, "nav_" + id, () => NavigateToSection(id), showNewDot ? I18n.T("New in this version", "Новое в этой версии") : null));
             y += 44f;
         }
         Theme.DrawDivider(g, 24, SidebarWidth - 24, Height - 78);
@@ -481,6 +511,10 @@ internal sealed partial class SettingsForm : Form
         var clipRect = new RectangleF(SidebarWidth + 1f, clipTop, Width - SidebarWidth - 2f, Height - clipTop - 2f);
         var prevClip = g.Clip;
         g.SetClip(clipRect);
+
+        _contentClip = clipRect;
+        // A section that is new as a whole has been seen as soon as it is open (NewPlaces).
+        if (_ctx.NewDots.IsNew(_activeSection)) _newShown.Add(_activeSection);
 
         int firstContentZone = _hitZones.Count;
         float y = clipTop + 6f - _scrollY;
@@ -1616,11 +1650,14 @@ internal sealed partial class SettingsForm : Form
                 bool isBetaTool = BetaBadge.Strip(tool.Title, out string plainToolTitle);
                 string toolRowTitle = $"{plainToolTitle}  ({tool.Name})";
                 DrawSettingRow(g, x, y, w - 310f, rowH, badgeCol, glyph, toolRowTitle, tool.Description, drawDivider: hasNext);
-                if (isBetaTool)
+                // After the title: the beta badge, then a «new» dot while the tool is new in this version (NewPlaces).
+                string newToolKey = NewPlaces.ToolKey(tool.Name);
+                if (isBetaTool || _ctx.NewDots.IsNew(newToolKey))
                 {
-                    float betaTx = x + 16f + Math.Min(36f, rowH - 16f) + 14f;
-                    float betaBx = betaTx + Theme.MeasureText(g, toolRowTitle, UiBodyStrong).Width + 8f;
-                    if (betaBx + BetaBadge.Measure(g, 18f) < x + w - 322f) BetaBadge.Draw(g, betaBx, y + rowH / 2f - 10.5f, 18f);
+                    float afterTitle = x + 16f + Math.Min(36f, rowH - 16f) + 14f + Theme.MeasureText(g, toolRowTitle, UiBodyStrong).Width + 8f;
+                    if (isBetaTool && afterTitle + BetaBadge.Measure(g, 18f) < x + w - 322f)
+                        afterTitle += BetaBadge.Draw(g, afterTitle, y + rowH / 2f - 10.5f, 18f) + 8f;
+                    DrawNewDot(g, newToolKey, Math.Min(afterTitle + 6f, x + w - 326f), y + rowH / 2f - 10.5f);
                 }
 
                 string curMode = PermissionsStore.GetToolMode(_perms, tool.Name);
@@ -2222,12 +2259,14 @@ internal sealed partial class SettingsForm : Form
         string title = waiting
             ? I18n.Format("Update {0} is ready — waiting for MCP server to stop", "Обновление {0} готово — ждёт выключения MCP-сервера", rel.Tag)
             : I18n.Format("ZeroIDE MCP {0} is available", "Доступно обновление ZeroIDE MCP {0}", rel.Tag);
+        string summary = rel.LocalSummary(); // in the language of the interface (ReleaseText)
         string sub = busy
             ? st.Message
-            : (!string.IsNullOrWhiteSpace(rel.NotesSummary)
-                ? rel.NotesSummary
+            : (!string.IsNullOrWhiteSpace(summary)
+                ? summary
                 : I18n.Format("Current version {0} · verified via SHA-256 · settings are kept", "Текущая версия {0} · проверка SHA-256 · настройки сохраняются", st.CurrentVersion));
         Theme.DrawText(g, title, UiBodyStrong, ColTextPrimary, new RectangleF(tx, y + 10f, tw, 22f));
+        UpdateBannerTextForTests = sub;
         Theme.DrawText(g, sub, UiSmall, ColTextSecondary, new RectangleF(tx, y + 34f, tw, 20f));
 
         return y + h + 16f;
@@ -2268,8 +2307,14 @@ internal sealed partial class SettingsForm : Form
 
         float rightBtn = x + w - 16f;
         float btnY = y + 16f;
-        if (upd.HasUpdate && !string.IsNullOrWhiteSpace(upd.Latest?.ReleaseNotes))
+        // «What's new»: the notes of the update that is waiting, otherwise of the version that is running. After an
+        // update the button carries a «new» dot (NewPlaces.NotesKey): here the owner reads what the update brought.
+        if ((upd.HasUpdate && !string.IsNullOrWhiteSpace(upd.Latest?.ReleaseNotes)) || _ctx.HasOwnReleaseNotes)
+        {
+            float notesRight = rightBtn;
             rightBtn = DrawPillButtonRight(g, rightBtn, btnY, I18n.T("What's new", "Что нового"), ColPillIdle, ColTextPrimary, "abt_upd_notes", () => _ctx.OpenUpdateNotesFromUi(this)) - 8f;
+            DrawNewDot(g, NewPlaces.NotesKey, notesRight - 4f, btnY + 4f, badge: true);
+        }
         else
             rightBtn = DrawPillButtonRight(g, rightBtn, btnY, "GitHub", ColPillIdle, ColTextPrimary, "abt_upd_releases", () => _ctx.OpenReleasesPageFromUi()) - 8f;
         if (upd.HasUpdate && !busy)
@@ -2325,7 +2370,7 @@ internal sealed partial class SettingsForm : Form
         });
 
         y += rowH + 18f;
-        y = DrawGroupTitle(g, x, y, I18n.T("ANONYMOUS STATISTICS", "АНОНИМНАЯ СТАТИСТИКА"));
+        y = DrawGroupTitle(g, x, y, I18n.T("ANONYMOUS STATISTICS", "АНОНИМНАЯ СТАТИСТИКА"), "about.stats");
         var statsCard = new RectangleF(x, y, w, rowH * 2f);
         DrawCardSurface(g, statsCard);
         bool statsOn = _ctx.Config.UsageStatsEnabled;
@@ -2394,7 +2439,7 @@ internal sealed partial class SettingsForm : Form
                 AppUpdater.RepoOwner + "/" + AppUpdater.RepoName),
             UpdateStage.Available when st.Latest != null => (ColBlue, "globe",
                 I18n.Format("Update available: {0}", "Доступно обновление: {0}", st.Latest.Tag),
-                (!string.IsNullOrWhiteSpace(st.Latest.NotesSummary) ? st.Latest.NotesSummary : I18n.Format("Current: {0} · SHA-256 verified", "Текущая: {0} · проверка SHA-256", st.CurrentVersion)) + checkedSuffix),
+                (st.Latest.LocalSummary() is { Length: > 0 } summary ? summary : I18n.Format("Current: {0} · SHA-256 verified", "Текущая: {0} · проверка SHA-256", st.CurrentVersion)) + checkedSuffix),
             UpdateStage.Downloading => (ColBlue, "globe",
                 I18n.Format("Downloading update ({0}%)…", "Скачиваем обновление ({0}%)…", st.ProgressPercent),
                 st.Message),
@@ -2736,6 +2781,26 @@ internal sealed partial class SettingsForm : Form
         Theme.DrawCard(g, rect, ColCardBg, Theme.RadiusCard, ColCardBorder);
     }
 
+    /// <summary>A group title with a «new» dot after it while the card under it is new in this version (NewPlaces).</summary>
+    private float DrawGroupTitle(Graphics g, float x, float y, string title, string newKey)
+    {
+        var font = PanelTypography.Get(11.5f, true);
+        DrawNewDot(g, newKey, x + 4f + MeasureTracked(g, title, font, 0.7f) + 10f, y + font.Height / 2f);
+        return DrawGroupTitle(g, x, y, title);
+    }
+
+    private static float MeasureTracked(Graphics g, string text, Font font, float tracking)
+    {
+        var fmt = StringFormat.GenericTypographic;
+        float width = 0f;
+        foreach (char ch in text)
+        {
+            if (ch == ' ') { width += font.Size * 0.3f + tracking; continue; }
+            width += g.MeasureString(ch.ToString(), font, PointF.Empty, fmt).Width + tracking;
+        }
+        return width;
+    }
+
     private static float DrawGroupTitle(Graphics g, float x, float y, string title)
     {
         DrawTracked(g, title, PanelTypography.Get(11.5f, true), Color.FromArgb(0x8A, 0x92, 0xA3), x + 4f, y, 0.7f);
@@ -2952,6 +3017,7 @@ internal sealed partial class SettingsForm : Form
     {
         _activeSection = section;
         _scrollY = Math.Max(0, scrollY);
+        var shown = _newShown.ToArray(); // a preview is not a visit: it puts no «new» dot out
         if (section == "changes") LoadChangesNow();
         using var bmp = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(bmp);
@@ -2964,6 +3030,8 @@ internal sealed partial class SettingsForm : Form
         g.Clear(Color.Transparent);
         OnPaint(pe);
         bmp.Save(filePath, System.Drawing.Imaging.ImageFormat.Png);
+        _newShown.Clear();
+        foreach (string key in shown) _newShown.Add(key);
     }
 
     private sealed record AuditRowItem(string TimeStr, string Badge, string Detail, bool Ok);

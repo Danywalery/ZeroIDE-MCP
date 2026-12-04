@@ -65,6 +65,12 @@ internal sealed class TrayConfig
     public bool AutoUpdateEnabled { get; set; } = true;   // on by default for new installations; applies only when MCP server is off
     public bool UsageStatsEnabled { get; set; } = true;   // anonymous usage pulse (docs/USAGE_STATS.md); off = nothing is ever sent
     public bool UsageStatsNoticeShown { get; set; } = false; // the owner has been told about it: by the installer checkbox or by the one-time notice
+    // «New» dots after an update (NewPlaces).
+    public bool FreshInstall { get; set; } = false;       // install.ps1 writes true for a new installation: nothing is «new» to an owner who has just installed
+    public string LastRunVersion { get; set; } = "";      // the version that ran last; empty until 0.7.0 has run once
+    public string NewSinceVersion { get; set; } = "";     // the dots mark what came after this version: the one the owner updated from. Empty: no dots
+    public string NewSinceDay { get; set; } = "";         // UTC day the running version first started; its dots go out NewPlaces.ExpireDays later
+    public List<string> NewSeen { get; set; } = new();    // «new» places the owner has already looked at, as "version:key"
 }
 
 /// <summary>Live mirror of the screenshot-archive settings for tray-side
@@ -313,7 +319,9 @@ internal sealed partial class TrayContext : ApplicationContext
     public TrayContext()
     {
         _cfgPath = Path.Combine(AppContext.BaseDirectory, "tray-config.json");
+        bool hadSettings = File.Exists(_cfgPath);
         _cfg = LoadConfig();
+        NewDots.Begin(hadSettings); // an update lights the «new» dots, a new installation shows none (NewPlaces)
         ScreenshotArchiveConfig.Refresh(_cfg);
         I18n.CurrentLanguage = _cfg.Language;
         EnsureControlSecretAndPermissions();
@@ -1190,12 +1198,20 @@ internal sealed partial class TrayContext : ApplicationContext
     public void OpenUpdateNotesFromUi(IWin32Window? owner = null)
     {
         var rel = Updater.State.Latest;
-        if (rel != null && !string.IsNullOrWhiteSpace(rel.ReleaseNotes))
+        if (rel != null && Updater.State.HasUpdate && !string.IsNullOrWhiteSpace(rel.ReleaseNotes))
         {
-            bool canInstall = Updater.State.HasUpdate && Updater.State.Stage is not (UpdateStage.Downloading or UpdateStage.Installing);
+            bool canInstall = Updater.State.Stage is not (UpdateStage.Downloading or UpdateStage.Installing);
             using var dlg = new UpdateNotesDialog(rel, AppUpdater.CurrentVersion, showInstallButton: canInstall);
             var res = owner != null ? dlg.ShowDialog(owner) : dlg.ShowDialog();
             if (res == DialogResult.Yes) InstallUpdateFromUi(owner);
+            return;
+        }
+        // No update is waiting: the button tells what the running version brought.
+        var own = OwnReleaseNotes();
+        if (own != null)
+        {
+            using var dlg = new UpdateNotesDialog(own, AppUpdater.CurrentVersion, showInstallButton: false, installed: true);
+            if (owner != null) dlg.ShowDialog(owner); else dlg.ShowDialog();
             return;
         }
         OpenReleasesPageFromUi();

@@ -6,7 +6,8 @@ using System.Windows.Forms;
 
 namespace ZeroIDE.Mcp;
 
-/// <summary>ZeroIDE-styled dark dialog showing release notes («What's new») for an available or installed update.</summary>
+/// <summary>ZeroIDE-styled dark dialog showing release notes («What's new») for an available update, or for the
+/// version that is running (installed: true). The text is shown in the language of the interface (ReleaseText).</summary>
 internal sealed class UpdateNotesDialog : Form
 {
     [DllImport("user32.dll")] private static extern bool ReleaseCapture();
@@ -26,6 +27,7 @@ internal sealed class UpdateNotesDialog : Form
     private readonly ReleaseAssetInfo _release;
     private readonly string _currentVersion;
     private readonly bool _showInstallButton;
+    private readonly bool _installed;
     private readonly List<HitZone> _hits = new();
     private readonly List<NoteItem> _items = new();
     private float _contentH;
@@ -40,11 +42,12 @@ internal sealed class UpdateNotesDialog : Form
     private Point _mousePos = new(-1, -1);
     private string _hoveredId = "";
 
-    public UpdateNotesDialog(ReleaseAssetInfo release, string currentVersion, bool showInstallButton = true)
+    public UpdateNotesDialog(ReleaseAssetInfo release, string currentVersion, bool showInstallButton = true, bool installed = false)
     {
         _release = release;
         _currentVersion = currentVersion;
-        _showInstallButton = showInstallButton;
+        _showInstallButton = showInstallButton && !installed;
+        _installed = installed;
 
         Text = I18n.T("What's new", "Что нового") + " — " + release.Tag;
         FormBorderStyle = FormBorderStyle.None;
@@ -191,6 +194,10 @@ internal sealed class UpdateNotesDialog : Form
 
     protected override void OnPaint(PaintEventArgs e) => PaintDialog(e.Graphics);
 
+    /// <summary>Test hooks: the lines the window shows, top to bottom, and the line under the header (set by a paint).</summary>
+    internal string ShownTextForTests => string.Join("\n", _items.Select(i => i.Text));
+    internal string MetaTextForTests { get; private set; } = "";
+
     private void EnsureLayout(Graphics g, float textW)
     {
         int wKey = (int)Math.Round(textW);
@@ -198,8 +205,9 @@ internal sealed class UpdateNotesDialog : Form
         _layoutWidth = wKey;
         _items.Clear();
 
-        string raw = (_release.ReleaseNotes ?? "").Trim();
-        if (string.IsNullOrEmpty(raw)) raw = (_release.NotesSummary ?? "").Trim();
+        // One text carries both languages; the window shows the part in the language of the interface (ReleaseText).
+        string raw = _release.LocalNotes().Trim();
+        if (string.IsNullOrEmpty(raw)) raw = _release.LocalSummary().Trim();
         if (string.IsNullOrEmpty(raw))
         {
             raw = I18n.T("Release notes are not included for this version. You can open the release page on GitHub.",
@@ -221,9 +229,16 @@ internal sealed class UpdateNotesDialog : Form
                 continue;
             }
 
+            // «---» between the parts of a text is a gap, not a paragraph.
+            if (ReleaseText.IsRule(trimmed))
+            {
+                y += 8f;
+                continue;
+            }
+
             if (trimmed.StartsWith('#'))
             {
-                string heading = trimmed.TrimStart('#', ' ', '\t');
+                string heading = StripInlineMarkdown(trimmed.TrimStart('#', ' ', '\t'));
                 if (heading.Length == 0) continue;
                 if (!firstBlock) y += 8f;
                 float h = Math.Max(24f, MeasureWrappedHeight(g, heading, hFont, textW) + 2f);
@@ -267,7 +282,7 @@ internal sealed class UpdateNotesDialog : Form
 
     private static string StripInlineMarkdown(string s)
     {
-        return s.Replace("**", "").Replace("__", "");
+        return ReleaseText.Plain(s);
     }
 
     private void PaintDialog(Graphics g)
@@ -311,18 +326,22 @@ internal sealed class UpdateNotesDialog : Form
 
         // ---- Metadata bar
         float metaY = HeaderH + 8f;
-        string routeMeta = I18n.Format("Version {0}  →  {1}", "Версия {0}  →  {1}", _currentVersion, _release.Version);
+        string routeMeta = _installed
+            ? I18n.Format("Version {0}  ·  installed", "Версия {0}  ·  установлена", _release.Version)
+            : I18n.Format("Version {0}  →  {1}", "Версия {0}  →  {1}", _currentVersion, _release.Version);
         if (DateTimeOffset.TryParse(_release.PublishedAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dt))
         {
             string dateStr = dt.ToLocalTime().ToString("d MMM yyyy", new CultureInfo(I18n.IsRu ? "ru-RU" : "en-US"));
             routeMeta += "  ·  " + dateStr;
         }
+        MetaTextForTests = routeMeta;
         Theme.DrawText(g, routeMeta, PanelTypography.Get(12f), Theme.TextSecondary, new RectangleF(22, metaY, Width - 160, 22), StringAlignment.Near, StringAlignment.Center);
 
         string shaLbl = "SHA-256";
         var sFont = PanelTypography.Get(10.5f, true);
         float sW = Theme.MeasureChipOutlinedWidth(g, shaLbl, true, sFont);
-        Theme.DrawChipOutlined(g, new RectangleF(Width - 20 - sW, metaY, sW, 22), shaLbl, Theme.Success, Theme.SuccessSubtle, dot: true, font: sFont);
+        // The mark of a verified download: it has no place next to the notes of the version that is already running.
+        if (!_installed) Theme.DrawChipOutlined(g, new RectangleF(Width - 20 - sW, metaY, sW, 22), shaLbl, Theme.Success, Theme.SuccessSubtle, dot: true, font: sFont);
 
         // ---- Notes card
         float cardTop = HeaderH + MetaH;

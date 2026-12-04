@@ -81,6 +81,7 @@ try {
     $config = Read-TrayConfig $unasked
     Check ((Test-Path (Join-Path $unasked 'ZeroIDE-MCP.exe')) -and (Test-Path (Join-Path $unasked 'server\config.env')) -and $config.Port -eq 39011) 'the stand-in package installs into a temp folder without downloading or starting anything'
     Check (-not (Test-Setting $config 'UsageStatsEnabled') -and -not (Test-Setting $config 'UsageStatsNoticeShown')) 'installed without -UsageStats: no answer is recorded, so the app tells the owner before it sends anything'
+    Check ($config.FreshInstall -eq $true) 'a new installation is marked as new, so the app lights no "new" dots for an owner who has just installed'
 
     $no = New-InstallFolder 'stats-off'
     & $packageInstaller -InstallDir $no -UsageStats off *> $null
@@ -112,6 +113,7 @@ try {
     Check (-not (Test-Path $oldHome) -and (Test-Path (Join-Path $programs 'ZeroIDE MCP.lnk')) -and $config.SetupCompleted -eq $true -and $config.Port -eq 39011) 'a migration from the old name stays inside the temp folder: settings moved, old folder gone, shortcut in the redirected Start Menu'
     Check ([Math]::Abs(([IO.Directory]::GetCreationTimeUtc($newHome) - $born).TotalSeconds) -lt 2) 'a migrated installation keeps its install date: the new folder takes over the creation date of the old one'
     Check (-not (Test-Setting $config 'UsageStatsNoticeShown')) 'a migrated installation was never asked about statistics: the app tells the owner before it sends anything'
+    Check (-not (Test-Setting $config 'FreshInstall')) 'a migrated installation is not marked as new: it gets the "new" dots of the version it moved to'
 
     Write-Host ('TOTAL INSTALLER: ' + $count + ' passed; nothing was installed outside the temp folder')
 } finally {

@@ -32,7 +32,19 @@ internal sealed record ReleaseAssetInfo(
     string PublishedAt,
     string NotesSummary,
     string ReleaseNotes = "",
-    bool IsDemo = false);
+    bool IsDemo = false)
+{
+    /// <summary>The release text in the language of the interface (ReleaseText): the Russian part for Russian, what
+    /// stands above it for English, the whole text when the release is written in one language.</summary>
+    public string LocalNotes() => ReleaseText.For(ReleaseNotes, I18n.CurrentLanguage);
+
+    /// <summary>One line for banners, in the language of the interface.</summary>
+    public string LocalSummary()
+    {
+        string summary = ReleaseText.Summary(ReleaseNotes, I18n.CurrentLanguage);
+        return summary.Length > 0 ? summary : (NotesSummary ?? "");
+    }
+}
 
 internal sealed record UpdateStateSnapshot(
     UpdateStage Stage,
@@ -249,8 +261,9 @@ internal sealed class AppUpdater : IDisposable
 
             string publishedAt = root.TryGetProperty("published_at", out var pubEl) ? (pubEl.GetString() ?? "").Trim() : "";
             string rawBody = root.TryGetProperty("body", out var bEl) ? (bEl.GetString() ?? "").Trim() : "";
-            string releaseNotes = rawBody.Length > 8000 ? rawBody[..8000] : rawBody;
-            string summary = SummarizeNotes(releaseNotes);
+            // Both languages are kept (ReleaseText); the windows pick the part in the language of the interface when they draw.
+            string releaseNotes = ReleaseText.Clip(rawBody);
+            string summary = ReleaseText.Summary(releaseNotes, "en");
 
             string zipUrl = "";
             string shaUrl = "";
@@ -269,25 +282,6 @@ internal sealed class AppUpdater : IDisposable
             return new ReleaseAssetInfo(tag, version, title, htmlUrl, zipUrl, shaUrl, publishedAt, summary, releaseNotes);
         }
         catch (JsonException) { return null; }
-    }
-
-    private static string SummarizeNotes(string body)
-    {
-        if (string.IsNullOrWhiteSpace(body)) return "";
-        string? headingFallback = null;
-        foreach (string rawLine in body.Replace("\r\n", "\n").Split('\n'))
-        {
-            string trimmed = rawLine.Trim();
-            if (trimmed.Length == 0) continue;
-            bool isHeading = trimmed.StartsWith('#');
-            string line = trimmed.TrimStart('#', '-', '*', '•', ' ').Trim();
-            if (line.Length < 8) continue;
-            if (line.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || line.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) continue;
-            string clipped = line.Length > 140 ? line[..137] + "…" : line;
-            if (!isHeading) return clipped;
-            headingFallback ??= clipped;
-        }
-        return headingFallback ?? "";
     }
 
     internal static string? ParseExpectedSha256(string? text)
@@ -798,31 +792,31 @@ internal sealed class AppUpdater : IDisposable
 
     internal static UpdateStateSnapshot CreateDemoUpdateSnapshot()
     {
-        bool ru = I18n.IsRu;
-        string summary = ru
-            ? "Новое окно сравнения файлов, уведомления в Telegram и обновления в 1 клик"
-            : "Redesigned diff viewer, Telegram alerts and one-click updates";
-        string notes = ru
-            ? "## Что нового\n"
-              + "- **Уведомления в Telegram:** односторонние алерты о завершении задач, сообщениях агента и запросах подтверждения.\n"
-              + "- **Новое окно сравнения файлов (diff):** нумерация строк До/После, перенос длинных строк, весь файл по клику и отмена правки из окна.\n"
-              + "- **Проверка и автоустановка обновлений:** контроль SHA-256 релизов с GitHub и безопасное ожидание остановки MCP-сервера.\n\n"
-              + "## Исправления\n"
-              + "- Исправлена кнопка «Показать в папке» в разделе Изменений (поддержка пробелов и кириллицы в путях).\n"
-              + "- На странице ввода токена ngrok/Cloudflare добавлена рабочая кнопка открытия страницы с ключом.\n"
-              + "- Раскрытие длинных ответов модели в чате трея и сворачивание переписки.\n\n"
-              + "## Безопасность\n"
-              + "- Загрузка только с доверенных HTTPS-доменов GitHub Releases с проверкой SHA-256 и защитой от Zip Slip."
-            : "## What's new\n"
-              + "- **Telegram alerts:** one-way notifications for completed tasks, agent messages and approval requests.\n"
-              + "- **Redesigned diff viewer:** Before/After line numbers, word wrap toggle, full-file view and quick undo.\n"
-              + "- **Auto-update checks:** SHA-256 verification for GitHub Releases and safe waiting while MCP is running.\n\n"
-              + "## Fixes\n"
-              + "- Fixed «Show in folder» in Changes for paths with spaces and Unicode characters.\n"
-              + "- Added working key page button directly inside the ngrok/Cloudflare token prompt.\n"
-              + "- Expandable model answers and collapsible chat in the tray popup.\n\n"
-              + "## Security\n"
-              + "- Downloads restricted to trusted HTTPS GitHub domains with SHA-256 and Zip Slip verification.";
+        string summary = I18n.T("Redesigned diff viewer, Telegram alerts and one-click updates", "Новое окно сравнения файлов, уведомления в Telegram и обновления в 1 клик");
+        // Laid out like a real release text (ReleaseText): English first, Russian under its heading.
+        string notes = "Redesigned diff viewer, Telegram alerts and one-click updates.\n\n"
+            + "## What's new\n"
+            + "- **Telegram alerts:** one-way notifications for completed tasks, agent messages and approval requests.\n"
+            + "- **Redesigned diff viewer:** Before/After line numbers, word wrap toggle, full-file view and quick undo.\n"
+            + "- **Auto-update checks:** SHA-256 verification for GitHub Releases and safe waiting while MCP is running.\n\n"
+            + "## Fixes\n"
+            + "- Fixed «Show in folder» in Changes for paths with spaces and Unicode characters.\n"
+            + "- Added working key page button directly inside the ngrok/Cloudflare token prompt.\n"
+            + "- Expandable model answers and collapsible chat in the tray popup.\n\n"
+            + "## Security\n"
+            + "- Downloads restricted to trusted HTTPS GitHub domains with SHA-256 and Zip Slip verification.\n\n"
+            + "## По-русски\n\n"
+            + "Новое окно сравнения файлов, уведомления в Telegram и обновления в 1 клик.\n\n"
+            + "### Что нового\n"
+            + "- **Уведомления в Telegram:** односторонние алерты о завершении задач, сообщениях агента и запросах подтверждения.\n"
+            + "- **Новое окно сравнения файлов (diff):** нумерация строк До/После, перенос длинных строк, весь файл по клику и отмена правки из окна.\n"
+            + "- **Проверка и автоустановка обновлений:** контроль SHA-256 релизов с GitHub и безопасное ожидание остановки MCP-сервера.\n\n"
+            + "### Исправления\n"
+            + "- Исправлена кнопка «Показать в папке» в разделе Изменений (поддержка пробелов и кириллицы в путях).\n"
+            + "- На странице ввода токена ngrok/Cloudflare добавлена рабочая кнопка открытия страницы с ключом.\n"
+            + "- Раскрытие длинных ответов модели в чате трея и сворачивание переписки.\n\n"
+            + "### Безопасность\n"
+            + "- Загрузка только с доверенных HTTPS-доменов GitHub Releases с проверкой SHA-256 и защитой от Zip Slip.";
 
         var rel = new ReleaseAssetInfo(
             Tag: "v0.6.1",

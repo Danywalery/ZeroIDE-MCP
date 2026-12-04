@@ -396,6 +396,12 @@ internal sealed partial class TrayPopupForm : Form
             _ctx.OpenSettingsWindow("general");
         });
 
+        if (_ctx.NewDots.Any)
+        {
+            Theme.DrawNewDot(g, new PointF(gearRect.Right - 3f, gearRect.Y + 3f), 4f, BgSurface);
+            _tips.Add((gearRect, NewInSettingsTip));
+        }
+
         // Exit button
         var exitRect = new RectangleF(Width - 38f, 15f, 28f, 32f);
         DrawIconCircleButton(g, exitRect, IconKind.Close, true, () =>
@@ -1254,6 +1260,8 @@ internal sealed partial class TrayPopupForm : Form
         if (RecentCalls.Count > 9) _tips.Add((card, I18n.T("Latest 9 calls. Full history is available in the journal.", "Последние 9 вызовов. Полная история доступна в журнале.")));
     }
 
+    private static string NewInSettingsTip => I18n.T("Settings hold something new in this version", "В настройках есть новое в этой версии");
+
     private void DrawFooter(Graphics g)
     {
         float y = LogicalHeight - 54;
@@ -1265,6 +1273,12 @@ internal sealed partial class TrayPopupForm : Form
             _hits.Add((r, action));
         }
         Button(14, I18n.T("Settings", "Настройки"), ButtonKind.Primary, IconKind.Settings, () => { Close(); _ctx.OpenSettingsWindow("general"); });
+        if (_ctx.NewDots.Any)
+        {
+            // Settings hold something new in this version (NewPlaces): a dot on the corner of the button that leads there.
+            Theme.DrawNewDot(g, new PointF(14 + w - 4f, y + 4f), 4.5f, BgSurface);
+            _tips.Add((new RectangleF(14, y, w, 40), NewInSettingsTip));
+        }
         Button(24 + w, I18n.T("Journal", "Журнал"), ButtonKind.Secondary, IconKind.File, () => { Close(); _ctx.OpenLogsFolderFromUi(); });
         Button(34 + w * 2, I18n.T("Exit", "Выход"), ButtonKind.Danger, IconKind.Power, () => { Close(); _ctx.ExitFromUi(); });
     }

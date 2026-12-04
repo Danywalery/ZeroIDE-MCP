@@ -106,6 +106,7 @@ internal static class Theme
     public static readonly Color InfoSubtle = Color.FromArgb(41, 0x4C, 0xB4, 0xFF);
     public static readonly Color Violet = Color.FromArgb(0xA7, 0x8B, 0xFA);         // category tint (audit / misc)
     public static readonly Color Teal = Color.FromArgb(0x2D, 0xD4, 0xBF);           // category tint (network)
+    public static readonly Color NewDot = Color.FromArgb(0x82, 0xEB, 0xC8);         // «new» dots after an update (NewPlaces): the mint of the logo
 
     // Tool permission states
     public static readonly Color StateAllow = Success;
@@ -760,6 +761,18 @@ internal static class Theme
             }
         }
         FillCircle(g, new RectangleF(center.X - r, center.Y - r, r * 2, r * 2), c);
+    }
+
+    /// <summary>The «new» dot that marks what an update brought (NewPlaces). On its own it glows; with a rim in the
+    /// colour of the surface around it, it sits on the corner of a button like a badge.</summary>
+    public static void DrawNewDot(Graphics g, PointF center, float r = 4f, Color? rim = null)
+    {
+        if (rim is { } around)
+        {
+            FillCircle(g, new RectangleF(center.X - r - 2f, center.Y - r - 2f, (r + 2f) * 2, (r + 2f) * 2), around);
+            DrawStatusDot(g, center, r, NewDot);
+        }
+        else DrawStatusDot(g, center, r, NewDot, halo: true);
     }
 
     // ------------------------------------------------------------------ composite helpers (settings)

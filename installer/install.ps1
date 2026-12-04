@@ -258,6 +258,9 @@ $trayCfg = @{
     DefaultGrantMinutes  = 10
     DefaultGrantScope    = "tool"
     TrayMenuMode         = "panel"
+    # A new installation: nothing is "new" to an owner who has just installed, so the app lights no "new" dots
+    # (tray\NewPlaces.cs). An update keeps its settings and gets the dots of what the update brought.
+    FreshInstall         = $true
 }
 if ($UsageStats) {
     # The owner answered the checkbox in the setup wizard: keep the answer and the fact that the question was asked.
