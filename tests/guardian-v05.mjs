@@ -419,7 +419,7 @@ async function main() {
     check("G5 read_image is covered by self-protection", ri.isError && /PROTECTED_PATH/.test(ri.text), ri.text);
 
     const si = await s.call("system_info", {});
-    check("G5 system_info reports machine, tools and the ZeroIDE setup", !si.isError && /== Machine ==/.test(si.text) && /== ZeroIDE MCP ==/.test(si.text) && /0\.6\.1/.test(si.text) && si.text.includes(s.project) && /undo history/.test(si.text) && /node: v\d+/.test(si.text), si.text.slice(0, 600));
+    check("G5 system_info reports machine, tools and the ZeroIDE setup", !si.isError && /== Machine ==/.test(si.text) && /== ZeroIDE MCP ==/.test(si.text) && /0\.7\.0/.test(si.text) && si.text.includes(s.project) && /undo history/.test(si.text) && /node: v\d+/.test(si.text), si.text.slice(0, 600));
     check("G5 system_info lists what runs without asking", /run without asking: [^\n]*run_command/.test(si.text), si.text);
 
     const report = path.join(s.project, "report.html");
@@ -452,7 +452,7 @@ async function main() {
     check("G5 annotations: file_ops destructive, read_image/system_info read-only", ann.file_ops.destructiveHint === true && ann.read_image.readOnlyHint === true && ann.system_info.readOnlyHint === true, JSON.stringify([ann.file_ops, ann.read_image, ann.system_info]));
     const instr = (s.initResult && s.initResult.instructions) || "";
     check("G5 server instructions teach file_ops, system_info and open", /file_ops/.test(instr) && /system_info/.test(instr) && /`open`/.test(instr) && /edits\[\]/.test(instr), instr.slice(-400));
-    check("G5 serverInfo reports 0.6.1", s.initResult && s.initResult.serverInfo && s.initResult.serverInfo.version === "0.6.1", JSON.stringify(s.initResult && s.initResult.serverInfo));
+    check("G5 serverInfo reports 0.7.0", s.initResult && s.initResult.serverInfo && s.initResult.serverInfo.version === "0.7.0", JSON.stringify(s.initResult && s.initResult.serverInfo));
     await s.stop();
   }
 

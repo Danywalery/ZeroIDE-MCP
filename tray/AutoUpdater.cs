@@ -108,7 +108,7 @@ internal sealed class AppUpdater : IDisposable
 
     private static readonly Regex Sha256Re = new(@"\b([0-9a-fA-F]{64})\b", RegexOptions.Compiled);
 
-    public const string FallbackVersion = "0.6.1";
+    public const string FallbackVersion = "0.7.0";
     public static string CurrentVersion { get; } = DetectCurrentVersion();
     public static string ShortVersionLabel => "v" + CurrentVersion;
 
@@ -818,10 +818,12 @@ internal sealed class AppUpdater : IDisposable
             + "### Безопасность\n"
             + "- Загрузка только с доверенных HTTPS-доменов GitHub Releases с проверкой SHA-256 и защитой от Zip Slip.";
 
+        // The demo release is always one step ahead of the running version, whatever that is.
+        string demoVersion = TryParseVersion(CurrentVersion, out int major, out int minor, out _, out _) ? $"{major}.{minor + 1}.0" : "9.9.0";
         var rel = new ReleaseAssetInfo(
-            Tag: "v0.6.1",
-            Version: "0.6.1",
-            Title: "ZeroIDE MCP v0.6.1",
+            Tag: "v" + demoVersion,
+            Version: demoVersion,
+            Title: "ZeroIDE MCP v" + demoVersion,
             HtmlUrl: ReleasesPageUrl,
             ZipUrl: "",
             Sha256Url: "",

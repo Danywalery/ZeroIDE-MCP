@@ -474,29 +474,30 @@ internal static partial class TrayUiTests
             && !AppUpdater.IsTrustedDownloadUrl("https://evil.example/zeroide-mcp.zip"),
             "only HTTPS GitHub release domains are trusted for update downloads");
 
-        // GitHub release JSON parsing
+        // GitHub release JSON parsing. The release is far ahead of any real version: these checks must not
+        // depend on the version of the program itself.
         string relJson = """
         {
-          "tag_name": "v0.7.0",
-          "name": "ZeroIDE MCP v0.7.0",
+          "tag_name": "v99.1.0",
+          "name": "ZeroIDE MCP v99.1.0",
           "draft": false,
           "prerelease": false,
-          "html_url": "https://github.com/Danywalery/ZeroIDE-MCP/releases/tag/v0.7.0",
+          "html_url": "https://github.com/Danywalery/ZeroIDE-MCP/releases/tag/v99.1.0",
           "published_at": "2026-11-20T00:00:00Z",
           "body": "## What's new\n- Redesigned diff viewer and one-click updates\n",
           "assets": [
-            { "name": "zeroide-mcp.zip", "browser_download_url": "https://github.com/Danywalery/ZeroIDE-MCP/releases/download/v0.7.0/zeroide-mcp.zip" },
-            { "name": "zeroide-mcp.zip.sha256", "browser_download_url": "https://github.com/Danywalery/ZeroIDE-MCP/releases/download/v0.7.0/zeroide-mcp.zip.sha256" }
+            { "name": "zeroide-mcp.zip", "browser_download_url": "https://github.com/Danywalery/ZeroIDE-MCP/releases/download/v99.1.0/zeroide-mcp.zip" },
+            { "name": "zeroide-mcp.zip.sha256", "browser_download_url": "https://github.com/Danywalery/ZeroIDE-MCP/releases/download/v99.1.0/zeroide-mcp.zip.sha256" }
           ]
         }
         """;
         var parsed = AppUpdater.ParseReleaseJson(relJson);
-        Check(parsed != null && parsed.Tag == "v0.7.0" && parsed.Version == "0.7.0"
+        Check(parsed != null && parsed.Tag == "v99.1.0" && parsed.Version == "99.1.0"
             && parsed.ZipUrl.EndsWith("/zeroide-mcp.zip") && parsed.Sha256Url.EndsWith(".sha256")
             && parsed.NotesSummary.Contains("Redesigned diff viewer") && parsed.ReleaseNotes.Contains("What's new"),
             "GitHub release JSON parses tag, assets, release notes and prefers non-heading summary");
-        Check(AppUpdater.ParseReleaseJson("{\"tag_name\":\"v0.7.0\",\"draft\":true}") == null
-            && AppUpdater.ParseReleaseJson("{\"tag_name\":\"v0.7.0-rc.1\",\"prerelease\":true}") == null,
+        Check(AppUpdater.ParseReleaseJson("{\"tag_name\":\"v99.1.0\",\"draft\":true}") == null
+            && AppUpdater.ParseReleaseJson("{\"tag_name\":\"v99.1.0-rc.1\",\"prerelease\":true}") == null,
             "draft and prerelease payloads are ignored");
 
         I18n.CurrentLanguage = "ru";

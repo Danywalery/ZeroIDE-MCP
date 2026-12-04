@@ -1,27 +1,26 @@
-# ZeroIDE MCP 0.6.1
+# ZeroIDE MCP 0.7.0
 
-Fix release: tools you switch off in Settings → Tools now really stay off, so agents no longer wait 5 minutes in the tray after every task.
+A one-file installer, an update pill in the tray panel and a «new» dot on everything an update brings.
 
-## Fixed in 0.6.1
+## New in 0.7.0
 
-- **Switched-off standby no longer holds agents.** With **Keep agent connected (5 min)** set to **Off**, agents could still call it after every task and wait 5 minutes in the tray. Now the call is refused at once and the agent simply answers in the chat.
-- **Switched-off Agent messenger is refused too.** It had the same gap.
-- **Clearer description.** The standby tool now asks agents to wait only when you asked them to or turned holding on. ChatGPT and other clients that remember tool lists show the new text after you refresh the connection.
+- **One-file installer.** Download `ZeroIDE-MCP-Setup.exe` and start it: there is nothing to extract. It checks the package inside against its SHA-256, opens the setup wizard and removes its temporary files when the wizard closes. No administrator rights. `zeroide-mcp.zip` is still published for the built-in updater, for AI agents and for unpacking by hand.
+- **Update pill in the tray panel.** When a newer release is found, the panel header shows **Update available**, then **Updating… 42%**, **Update ready** and **Installing…**. One click opens **Settings → About**, where the update is installed.
+- **«New» dots.** After an update a dot marks the Settings sections, cards and tools the new version brought, and the Settings button in the tray panel. A dot goes out once you have opened the place. A new installation shows none.
+- **«What's new» in your language.** A release text now carries English and Russian, and the window and the update banner show the one that matches the interface. **Settings → About → What's new** also tells about the installed version when no update is waiting.
+- **Auto-update is on by default for new installations.** An existing installation keeps the setting it already has (**Settings → About**). An update is no longer installed in the middle of the setup wizard: it waits until the wizard is closed.
+- Anonymous statistics on the number of users.
 
-## New in 0.6.0 (if you are updating from 0.5.0)
+## Earlier, in 0.6 (if you are updating from 0.5.0)
 
-- **Agent swarm (beta, off by default).** One chat opens a swarm and becomes the coordinator; other chats join with a short phrase (shown in the interface language) and take free roles. A swarm has a shared message feed, file and folder locks so nobody overwrites another member's work, wake-ups every 45 seconds and a 5-minute standby while members wait for the next job. Chats outside a swarm keep working on their own and never see it. Several swarms can run at once.
-- **API subagents (beta, off by default).** Connect any OpenAI-compatible service (a Base URL and a key, encrypted with Windows DPAPI). The swarm coordinator can ask an **adviser** for a quick answer or a review, or give a **worker** a task inside one project folder: the worker edits files and runs PowerShell there under your usual permissions, approval cards, risk checks and undo, then reports back. Models are picked by task type, a failing model or service hands the task to the next one, and per-service RPM/RPH limits plus a shared hourly answer limit keep costs in check. Every call asks for approval by default.
-- **One switch, with a warning.** **Settings → Subagents** turns the swarm and subagents on together. ZeroIDE first explains that the agent messenger, the swarm board and the 5-minute standby will be set to **Allowed**, and puts their previous modes back when you turn it off. Switching one of these tools off while subagents are on warns you and turns subagents off. The section has a ✦ BETA badge, a permanent **Trial feature** notice, the swarm status with a **Copy join phrase** button, a three-step “how the swarm works” card and a guide.
-- **Compact subagent rooms in the tray panel.** One foldable line with a summary; active rooms are short rows and a click shows who is inside; finished rooms fold into one line and can be hidden one by one or all at once.
-- **One-time image links.** Screenshots and `read_image` can return a protected link that opens once and lives about 90 seconds (`MCP_VIEW_LINK_TTL_SEC`), for chats that cannot show images but can open a page.
-- **Cyrillic in Windows PowerShell 5.1.** Text from UTF-8 files no longer turns into gibberish in the PowerShell built into Windows. PowerShell 7 is not affected.
-- **Fixes.** `run_command` no longer hangs when a command leaves a process holding its output (a dev server, a headless browser); a chat that reconnects with a registration ZeroIDE no longer has gets the usual access card instead of an error; an agent no longer receives its own `agent_message`, and only the tray can sign as the owner; risk assessment also checks commands passed in other request fields; permission presets no longer change the swarm, subagents or standby.
-- **21 MCP tools.** New: `swarm_board` and `swarm_consult`, both beta.
+- **Agent swarm (beta, off by default).** Several AI chats share one task: one chat opens a swarm and hands out roles, the others join with a short phrase. A shared message feed, file and folder locks, a 5-minute standby between jobs.
+- **API subagents (beta, off by default).** The swarm coordinator can ask any OpenAI-compatible service for advice or give it a task inside one project folder. Every call asks for approval by default.
+- **One switch.** **Settings → Subagents** turns both on and warns about the three tools it sets to **Allowed**.
+- One-time image links, readable Cyrillic in Windows PowerShell 5.1, `run_command` no longer hangs on a process a command left behind, and tools switched off in **Settings → Tools** really stay off (0.6.1). 21 MCP tools.
 
 Full changelog in `CHANGELOG.md`. Questions, ideas or collaboration: [Telegram @danywalery](https://t.me/danywalery).
 
-## Update from 0.5.0 or 0.6.0
+## Update from 0.5.0 or 0.6
 
 ZeroIDE checks GitHub Releases on startup and every 12 hours and shows an update banner with **What's new**. The package is verified against `zeroide-mcp.zip.sha256`; settings, tokens and connections are kept. With auto-update on, it installs only while MCP is off. The swarm and subagents stay off until you turn them on.
 
@@ -46,19 +45,24 @@ Success means a real connection from your AI client, not only a passing local ch
 
 ## По-русски
 
-Исправление: инструменты, выключенные в «Настройки → Инструменты», теперь действительно выключены, и агенты больше не ждут в трее по 5 минут после каждой задачи.
+Установщик одним файлом, плашка обновления в панели трея и точка «новое» на всём, что принесло обновление.
 
-### Исправлено в 0.6.1
+### Новое в 0.7.0
 
-- **Выключенное ожидание больше не держит агента.** Если у «Не разрывать связь агента (5 мин)» стоял режим «Отключён», агенты всё равно могли вызывать его после каждой задачи и ждать в трее 5 минут. Теперь вызов сразу отклоняется, и агент просто отвечает в чате.
-- **«Мессенджер агентов» в режиме «Отключён» тоже отказывает.** Там была та же дыра.
-- **Понятнее описание.** Инструмент ожидания теперь просит ждать, только если вы сами попросили или включили удержание. ChatGPT и другие клиенты, которые запоминают список инструментов, покажут новый текст после обновления подключения.
+- **Установщик одним файлом.** Скачайте `ZeroIDE-MCP-Setup.exe` и запустите: распаковывать ничего не нужно. Он сверяет пакет внутри с его SHA-256, открывает мастер установки и убирает временные файлы, когда мастер закрыт. Права администратора не нужны. `zeroide-mcp.zip` по-прежнему публикуется: для встроенного обновления, для ИИ-агентов и для ручной распаковки.
+- **Плашка обновления в панели трея.** Когда найден новый релиз, в шапке панели появляется «Доступно обновление», затем «Обновление… 42%», «Обновление готово» и «Установка…». Клик открывает «Настройки → О программе», где обновление устанавливается.
+- **Точки «новое».** После обновления точка отмечает разделы настроек, карточки и инструменты, которые принесла новая версия, и кнопку «Настройки» в панели трея. Точка гаснет, когда вы открыли это место. После новой установки точек нет.
+- **«Что нового» на вашем языке.** Текст релиза теперь содержит английскую и русскую части, а окно и баннер обновления показывают ту, что совпадает с языком интерфейса. «Настройки → О программе → Что нового» рассказывает и об установленной версии, когда обновлений нет.
+- **Автообновление включено по умолчанию для новых установок.** Уже установленная программа сохраняет свою настройку («Настройки → О программе»). Обновление больше не ставится посреди мастера установки: оно ждёт, пока мастер закроют.
+- Анонимная статистика о количестве пользователей.
 
-### Коротко о 0.6.0 (если обновляетесь с 0.5.0)
+### Коротко о 0.6 (если обновляетесь с 0.5.0)
 
-- **Рой агентов (бета, по умолчанию выключен).** Несколько ИИ-чатов делят одну задачу: один чат собирает рой и раздаёт роли, остальные подключаются фразой из настроек. Общая доска заданий, закрепление файлов и ожидание следующего задания.
-- **Субагенты по API (бета).** Координатор роя может поручить часть работы внешней модели через OpenAI-совместимый сервис: спросить совета или дать задачу в одной папке проекта. Каждый вызов по умолчанию ждёт подтверждения.
-- **Один переключатель «Субагенты»** с предупреждением: включает рой, мессенджер агентов и ожидание заданий, а при выключении возвращает прежние режимы. Если отключить нужный рою инструмент, ZeroIDE предупредит и выключит субагентов.
-- **Раздел «Субагенты»:** значок ✦ БЕТА, плашка «Пробный запуск», состояние роя, кнопка «Фраза для чата», подсказка в три шага и инструкция.
-- **Компактные комнаты субагентов** в панели трея: сворачиваются в одну строку, завершённые можно скрыть.
-- Одноразовые ссылки на картинки, русский текст в PowerShell 5.1 больше не ломается, исправлены повторное подключение чатов и сообщения между агентами, а run_command больше не зависает из-за фоновых процессов, оставленных командой. Инструментов теперь 21.
+- **Рой агентов (бета, по умолчанию выключен).** Несколько ИИ-чатов делят одну задачу: один чат собирает рой и раздаёт роли, остальные подключаются короткой фразой. Общая лента сообщений, закрепление файлов и папок, ожидание следующего задания до 5 минут.
+- **Субагенты по API (бета, по умолчанию выключены).** Координатор роя может спросить совета у любого OpenAI-совместимого сервиса или дать ему задачу в одной папке проекта. Каждый вызов по умолчанию ждёт подтверждения.
+- **Один переключатель.** «Настройки → Субагенты» включает и рой, и субагентов и предупреждает, что три нужных рою инструмента начнут работать без подтверждений.
+- Одноразовые ссылки на картинки, русский текст в PowerShell 5.1 больше не ломается, `run_command` не зависает из-за процессов, оставленных командой, а инструменты, выключенные в «Настройки → Инструменты», действительно выключены (0.6.1). Инструментов 21.
+
+### Обновление и установка
+
+При обновлении настройки, токены и подключения сохраняются; рой и субагенты остаются выключенными, пока вы их не включите. Для новой установки скачайте `ZeroIDE-MCP-Setup.exe` из этого релиза и запустите. Программа пока не подписана, поэтому Windows SmartScreen может предупредить.
