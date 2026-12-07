@@ -81,6 +81,7 @@ internal sealed class ProviderSelect:Control
     internal ProviderSelect(){SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw|ControlStyles.Selectable|ControlStyles.StandardClick,true);TabStop=true;Cursor=Cursors.Hand;Font=Theme.Body;ForeColor=Theme.TextPrimary;BackColor=Theme.SurfaceRaised;Dock=DockStyle.Fill;Margin=Padding.Empty;AccessibleRole=AccessibleRole.ComboBox;menu.Closed+=(_,_)=>{open=false;closedAt=Environment.TickCount64;Invalidate();};}
     internal IReadOnlyList<string> Items=>items;
     internal void SetItems(params string[] values){items=values.ToArray();if(index>=items.Length){index=-1;Text="";}Invalidate();}
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal int SelectedIndex{get=>index;set{int v=items.Length==0?-1:Math.Clamp(value,-1,items.Length-1);if(v==index)return;index=v;Text=v>=0?items[v]:"";Invalidate();AccessibilityNotifyClients(AccessibleEvents.ValueChange,-1);SelectedIndexChanged?.Invoke(this,EventArgs.Empty);}}
     float K=>DeviceDpi/96f;
     RectangleF Chevron{get{float k=K,s=14*k;return new RectangleF(Width-10*k-s,(Height-s)/2f,s,s);}}

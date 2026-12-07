@@ -163,7 +163,7 @@ internal static class RuntimeTests
         var external = new ConnectionProfile { Id = "provider-any", Name = "Any provider", Scope = AccessScope.Public, Ownership = ConnectionOwnership.External, Endpoint = "https://any-provider.test/Exact/Path/" };
         c = store.Prepare(external, c.Revision, DateTimeOffset.UtcNow.AddSeconds(-1));
         c = store.UpdatePendingEndpoint(c.Pending!.OperationId, c.Revision, "https://other.test/Custom/");
-        Pass(c.Pending.Profile.Endpoint == "https://other.test/Custom/" && c.ActiveProfileId == "local", "pending URL update preserves active route");
+        Pass(c.Pending!.Profile.Endpoint == "https://other.test/Custom/" && c.ActiveProfileId == "local", "pending URL update preserves active route");
         var proof = new ConnectionVerification(c.Pending.OperationId, c.Pending.Profile.Fingerprint(), DateTimeOffset.UtcNow, true, true, "fixture");
         c = store.CommitSelection(c.Pending.OperationId, c.Revision, proof, DateTimeOffset.UtcNow);
         Pass(c.RuntimeEnabled, "verified commit enables universal runtime");

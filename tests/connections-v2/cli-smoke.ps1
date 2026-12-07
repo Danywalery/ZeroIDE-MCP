@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
-$cli = Join-Path $repo 'tools\ConnectionCtl\bin\Release\net8.0\connectionctl.dll'
+$cli = Join-Path $repo 'tools\ConnectionCtl\bin\Release\net10.0\connectionctl.dll'
 $root = Join-Path $env:LOCALAPPDATA ('zeroide-cli-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root | Out-Null
 $utf8 = New-Object Text.UTF8Encoding($false)

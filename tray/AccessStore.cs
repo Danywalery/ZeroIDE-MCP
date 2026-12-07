@@ -1139,6 +1139,7 @@ internal sealed class AccessScopeButton : Button
     private bool _hover;
     private readonly string _subtitle;
     private readonly IconKind _icon;
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool Selected { get => _selected; set { _selected = value; Invalidate(); } }
 
     public AccessScopeButton(string title, string subtitle, IconKind icon)

@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <!--
+      Since .NET 9 an app is marked as compatible with CET (hardware shadow stacks) unless it says otherwise.
+      On a processor with CET (Intel 11th generation and later, AMD Zen 3 and later) Windows then turns shadow
+      stacks on for the process, and the .NET runtime refuses to start where Windows lacks the support it needs
+      for them: «Your Windows doesn't fully support CET. Please install all available Windows updates.»
+      That is every Windows 10 that has not been updated since early 2023, and a tray app dies there without
+      a word. The app ran without shadow stacks on .NET 8, so it keeps running without them: it must start on
+      such PCs too. The same setting lets the test projects run there.
+    -->
+    <CETCompat>false</CETCompat>
+  </PropertyGroup>
+</Project>

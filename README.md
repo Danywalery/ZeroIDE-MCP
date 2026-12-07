@@ -82,7 +82,7 @@ The installer puts everything in `%LOCALAPPDATA%\ZeroIDE-MCP`, never prints toke
 | Path | Contents |
 |---|---|
 | `server/` | MCP server for Node.js (`server.mjs`) and the token CLI (`tokens-cli.mjs`) |
-| `tray/` | Tray app (C#, .NET 8, Windows Forms): starts and stops the server and the connection, approvals, access, journal |
+| `tray/` | Tray app (C#, .NET 10, Windows Forms): starts and stops the server and the connection, approvals, access, journal |
 | `installer/` | `install.ps1` for the release package |
 | `tools/` | Connection and onboarding helpers used by the installer and by agents |
 | `tests/` | Automated tests; they run isolated and never touch an installed copy |
@@ -97,7 +97,6 @@ The repository holds source only; releases are built by GitHub Actions. To build
 
 - The release package and the tray app are not code-signed yet, so Windows SmartScreen may warn.
 - The agent swarm and API subagents are a beta: they are just being introduced and may behave unpredictably.
-- The tray targets .NET 8, whose Microsoft support ended on 10 November 2026. A move to a newer .NET is planned.
 - Not yet fully tested: installation and onboarding across all scenarios and AI clients; recovery after a reboot or crash; public access through Cloudflare or Tailscale Funnel.
 - Tailscale has no built-in helper in the tray yet: an agent sets it up by hand using the general connection steps in [docs/AGENT_CONNECTIONS.md](docs/AGENT_CONNECTIONS.md). Access over a tailnet address was checked during development.
 - Request limits count per client address as the server sees it. Behind a tunnel all remote traffic shares one address.

@@ -472,6 +472,7 @@ internal sealed class ChangeCompareForm : Form
     /// <summary>Current visible diff lines according to the selected view mode.</summary>
     internal IReadOnlyList<DiffLine> VisibleLines => CurrentLines ?? (IReadOnlyList<DiffLine>)Array.Empty<DiffLine>();
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool FullFileMode
     {
         get => _fullMode;
@@ -487,6 +488,7 @@ internal sealed class ChangeCompareForm : Form
         }
     }
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool WordWrapMode
     {
         get => _wordWrap;

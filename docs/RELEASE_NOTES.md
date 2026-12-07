@@ -9,6 +9,7 @@ A one-file installer, an update pill in the tray panel and a «new» dot on ever
 - **«New» dots.** After an update a dot marks the Settings sections, cards and tools the new version brought, and the Settings button in the tray panel. A dot goes out once you have opened the place. A new installation shows none.
 - **«What's new» in your language.** A release text now carries English and Russian, and the window and the update banner show the one that matches the interface. **Settings → About → What's new** also tells about the installed version when no update is waiting.
 - **Auto-update is on by default for new installations.** An existing installation keeps the setting it already has (**Settings → About**). An update is no longer installed in the middle of the setup wizard: it waits until the wizard is closed.
+- **.NET 10.** The tray app moved from .NET 8, which Microsoft no longer supports, to .NET 10 (supported until November 2028). The installer got smaller.
 - Anonymous statistics on the number of users.
 
 ## Earlier, in 0.6 (if you are updating from 0.5.0)
@@ -38,7 +39,6 @@ Success means a real connection from your AI client, not only a passing local ch
 
 - The agent swarm and API subagents are a beta: they are just being introduced and may behave unpredictably. Keep an eye on what agents do.
 - Not code-signed yet, so Windows SmartScreen may warn.
-- The tray targets .NET 8 (Microsoft support ended on 10 November 2026). A move to a newer .NET is planned.
 - Risk ratings are rules, not a guarantee: a harmful command they do not recognize is shown as low risk. Commands still wait for your approval by default, so read them before allowing.
 - Undo covers changes made through `write_file`, `edit_file` and `file_ops`. Changes made by `run_command` are not recorded; prefer the file tools when you want them reversible.
 - It is not a sandbox: allowed commands run with your Windows user's permissions.
@@ -54,6 +54,7 @@ Success means a real connection from your AI client, not only a passing local ch
 - **Точки «новое».** После обновления точка отмечает разделы настроек, карточки и инструменты, которые принесла новая версия, и кнопку «Настройки» в панели трея. Точка гаснет, когда вы открыли это место. После новой установки точек нет.
 - **«Что нового» на вашем языке.** Текст релиза теперь содержит английскую и русскую части, а окно и баннер обновления показывают ту, что совпадает с языком интерфейса. «Настройки → О программе → Что нового» рассказывает и об установленной версии, когда обновлений нет.
 - **Автообновление включено по умолчанию для новых установок.** Уже установленная программа сохраняет свою настройку («Настройки → О программе»). Обновление больше не ставится посреди мастера установки: оно ждёт, пока мастер закроют.
+- **.NET 10.** Приложение в трее переведено с .NET 8, который Microsoft больше не поддерживает, на .NET 10 (поддержка до ноября 2028). Установщик стал меньше.
 - Анонимная статистика о количестве пользователей.
 
 ### Коротко о 0.6 (если обновляетесь с 0.5.0)

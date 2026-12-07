@@ -5,7 +5,8 @@ End users do not need this page: they install the release package (see the READM
 ## Requirements
 
 - Windows 10/11 x64, PowerShell 5.1 or later, Git
-- .NET 8 SDK (tray app, C# test projects and the setup program, which targets .NET Framework 4.6.2)
+- .NET 10 SDK (tray app, C# test projects and the setup program, which targets .NET Framework 4.6.2)
+- An up-to-date Windows. On a Windows 10 that has not been updated since early 2023, on a processor with CET (Intel 11th generation and later, AMD Zen 3 and later), the compiler of the .NET 10 SDK stops with «Your Windows doesn't fully support CET». The app itself is built without the CET mark and starts there (see `Directory.Build.props`).
 - Node.js 24 (the server itself also runs on Node.js 20)
 
 ## Build

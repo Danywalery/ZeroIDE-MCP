@@ -233,6 +233,7 @@ internal sealed class WizardCheck : Control
     private readonly string _label, _hint, _linkText; private readonly Action? _onLink;
     private bool _checked, _hover; private RectangleF _link;
     public event Action<bool>? CheckedChanged;
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool Checked
     {
         get => _checked;
@@ -325,7 +326,7 @@ internal sealed class WizardChecklist : Control
 /// <summary>Thin progress bar; Value &lt; 0 animates as indeterminate.</summary>
 internal sealed class WizardProgress : Control
 {
-    private float _phase; public float Value { get; set; } = -1;
+    private float _phase; [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)] public float Value { get; set; } = -1;
     public WizardProgress(int width) { Width = width; Height = 8; Margin = new Padding(0, 4, 0, 14); SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true); }
     public void Tick() { _phase = (_phase + 0.03f) % 1f; Invalidate(); }
     protected override void OnPaint(PaintEventArgs e)

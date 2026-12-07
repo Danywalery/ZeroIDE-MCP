@@ -6,8 +6,8 @@ ZeroIDE MCP itself is licensed under MIT No Attribution (see `LICENSE`). The rel
 
 | Component | License |
 |---|---|
-| .NET 8 runtime and Windows Forms, embedded in the self-contained exe (© .NET Foundation and Contributors) | MIT |
-| System.Management 8.0.0 from NuGet (© .NET Foundation and Contributors) | MIT |
+| .NET 10 runtime and Windows Forms, embedded in the self-contained exe (© .NET Foundation and Contributors) | MIT |
+| System.Management 10.0.15 from NuGet (© .NET Foundation and Contributors) | MIT |
 | Inter font (© The Inter Project Authors), see `tray/fonts/LICENSE.Inter.txt` | SIL Open Font License 1.1 |
 
 ## Downloaded by the installer

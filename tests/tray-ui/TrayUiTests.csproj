@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <OutputType>Exe</OutputType><TargetFramework>net8.0-windows</TargetFramework><UseWindowsForms>true</UseWindowsForms>
+    <OutputType>Exe</OutputType><TargetFramework>net10.0-windows</TargetFramework><UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><EnableDefaultCompileItems>false</EnableDefaultCompileItems><StartupObject>TrayUiTests</StartupObject>
   </PropertyGroup>
   <ItemGroup>
@@ -8,6 +8,6 @@
     <EmbeddedResource Include="../../docs/RELEASE_NOTES.md" LogicalName="ZeroIDE.ReleaseNotes.md"/>
     <Compile Include="TrayUiTests.cs"/><Compile Include="GuardianCardTests.cs"/><Compile Include="ChangesTests.cs"/><Compile Include="UsageStatsTests.cs"/><Compile Include="SetupProgramTests.cs"/><Compile Include="WhatsNewTests.cs"/>
     <Compile Include="../../tray/**/*.cs" Exclude="../../tray/obj/**;../../tray/bin/**;../../tray/build/**"/>
-    <PackageReference Include="System.Management" Version="8.0.0"/>
+    <PackageReference Include="System.Management" Version="10.0.15"/>
   </ItemGroup>
 </Project>
