@@ -9,7 +9,8 @@ A one-file installer, an update pill in the tray panel and a «new» dot on ever
 - **«New» dots.** After an update a dot marks the Settings sections, cards and tools the new version brought, and the Settings button in the tray panel. A dot goes out once you have opened the place. A new installation shows none.
 - **«What's new» in your language.** A release text now carries English and Russian, and the window and the update banner show the one that matches the interface. **Settings → About → What's new** also tells about the installed version when no update is waiting.
 - **Auto-update is on by default for new installations.** An existing installation keeps the setting it already has (**Settings → About**). An update is no longer installed in the middle of the setup wizard: it waits until the wizard is closed.
-- **.NET 10.** The tray app moved from .NET 8, which Microsoft no longer supports, to .NET 10 (supported until November 2028). The installer got smaller.
+- **.NET 10** instead of .NET 8, which Microsoft no longer supports. The installer got smaller.
+- **Support the project.** Wallets for those who want to say thanks (USDT TRC-20, GRAM, BTC): **Settings → About**.
 - Anonymous statistics on the number of users.
 
 ## Earlier, in 0.6 (if you are updating from 0.5.0)
@@ -28,7 +29,7 @@ ZeroIDE checks GitHub Releases on startup and every 12 hours and shows an update
 ## Install
 
 1. Download **ZeroIDE-MCP-Setup.exe** from this release, not the "Source code" archives. You can check it against **ZeroIDE-MCP-Setup.exe.sha256**: `Get-FileHash .\ZeroIDE-MCP-Setup.exe -Algorithm SHA256`.
-2. Start it, there is nothing to extract: the setup wizard explains the app, installs it and sets up the connection to your AI (manually with guidance, or by giving a task to an AI agent on this PC). The command line still works with **zeroide-mcp.zip** from the same release, extracted: `powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\install.ps1` (`-Update` for an existing installation; it keeps your settings, tokens and connections).
+2. Start it: the setup wizard explains the app, installs it and sets up the connection to your AI (manually with guidance, or by giving a task to an AI agent on this PC). The command line still works with **zeroide-mcp.zip** from the same release, extracted: `powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\install.ps1` (`-Update` for an existing installation; it keeps your settings, tokens and connections).
 3. Start **ZeroIDE MCP** and switch MCP on when you want access to be available.
 
 The installer needs no administrator rights, installs to `%LOCALAPPDATA%\ZeroIDE-MCP`, downloads portable Node.js and checks its pinned SHA-256, refuses to overwrite an existing installation, never prints tokens and does not switch MCP on by itself. The tray and the server dependencies come prebuilt; nothing is compiled on your PC.
@@ -54,7 +55,8 @@ Success means a real connection from your AI client, not only a passing local ch
 - **Точки «новое».** После обновления точка отмечает разделы настроек, карточки и инструменты, которые принесла новая версия, и кнопку «Настройки» в панели трея. Точка гаснет, когда вы открыли это место. После новой установки точек нет.
 - **«Что нового» на вашем языке.** Текст релиза теперь содержит английскую и русскую части, а окно и баннер обновления показывают ту, что совпадает с языком интерфейса. «Настройки → О программе → Что нового» рассказывает и об установленной версии, когда обновлений нет.
 - **Автообновление включено по умолчанию для новых установок.** Уже установленная программа сохраняет свою настройку («Настройки → О программе»). Обновление больше не ставится посреди мастера установки: оно ждёт, пока мастер закроют.
-- **.NET 10.** Приложение в трее переведено с .NET 8, который Microsoft больше не поддерживает, на .NET 10 (поддержка до ноября 2028). Установщик стал меньше.
+- **.NET 10** вместо .NET 8, который Microsoft больше не поддерживает. Установщик стал меньше.
+- **Поддержать проект.** Кошельки для тех, кто хочет сказать спасибо (USDT TRC-20, GRAM, BTC): «Настройки → О программе».
 - Анонимная статистика о количестве пользователей.
 
 ### Коротко о 0.6 (если обновляетесь с 0.5.0)

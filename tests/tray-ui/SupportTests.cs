@@ -59,7 +59,7 @@ internal static partial class TrayUiTests
         SupportWay[] ways =
         {
             new("usdt-trc20", "USDT · TRON network (TRC-20)", "USDT · сеть TRON (TRC-20)", "TExampleOnlyForThePictureXXXXXXXXX"),
-            new("ton", "Toncoin (TON)", "Toncoin (TON)", "UQExampleOnlyForThePicture_XXXXXXXXXXXXXXXXXXXXX"),
+            new("ton", "GRAM (Toncoin) · TON network", "GRAM (Toncoin) · сеть TON", "UQExampleOnlyForThePicture_XXXXXXXXXXXXXXXXXXXXX"),
             new("long", "An address too long for its row", "Адрес длиннее строки", new string('A', 70) + "0123456789" + new string('Z', 70)),
             new("page", "Other ways", "Другие способы", "https://example.org/support"),
         };
@@ -75,29 +75,38 @@ internal static partial class TrayUiTests
             form.CopyTextForTests = text => copied = text;
             form.PaintForTests();
             string[] rows = form.SupportRowsForTests.Split('\n');
-            // Four ways are more than the first screen holds: the last row is reached by scrolling, like any other.
-            bool firstScreen = new[] { "usdt-trc20", "ton", "long" }.All(id => form.ZoneIdsForTests.Contains("abt_support_" + id));
-            form.PaintForTests(100_000);
-            bool afterScroll = form.ZoneIdsForTests.Contains("abt_support_page");
-            form.PaintForTests(0);
+            // The card lies below the statistics card, so its rows are reached by scrolling, like anything else on a
+            // long page. Reach scrolls down step by step until the zone is on screen and leaves the page there.
+            var dotsSeen = new HashSet<string>();
+            bool Reach(string zone)
+            {
+                for (int scroll = 0; scroll <= 2400; scroll += 60)
+                {
+                    form.PaintForTests(scroll);
+                    dotsSeen.UnionWith(form.NewShownForTests);
+                    if (form.ZoneIdsForTests.Contains(zone)) return true;
+                }
+                return false;
+            }
+            bool reached = ways.All(way => Reach("abt_support_" + way.Id));
             bool drawn = hidden && rows.Length == 4 && rows[0] == "usdt-trc20|Копировать|" + ways[0].Value && rows[1] == "ton|Копировать|" + ways[1].Value && rows[3] == "page|Открыть|https://example.org/support"
-                && firstScreen && afterScroll && form.NewShownForTests.Contains(NewPlaces.SupportKey);
+                && reached && dotsSeen.Contains(NewPlaces.SupportKey);
             Check(drawn, "Settings → About: no card while the build carries no ways to support the project; with ways, a row for each: a wallet is copied, a page is opened, and the card carries a «new» dot"
-                + (drawn ? "" : " [hidden before: " + hidden + "; rows: " + string.Join(" / ", rows) + "; zones: " + string.Join(",", form.ZoneIdsForTests.Where(id => id.StartsWith("abt_"))) + "; dots: " + string.Join(",", form.NewShownForTests) + "]"));
+                + (drawn ? "" : " [hidden before: " + hidden + "; rows: " + string.Join(" / ", rows) + "; every row reached by scrolling: " + reached + "; dots: " + string.Join(",", dotsSeen) + "]"));
 
             string shown = rows[2].Split('|')[2];
             Check(shown.Length < ways[2].Value.Length && shown.Contains('…') && shown.StartsWith("AAAA") && shown.EndsWith("ZZZZ")
-                && form.ZoneTooltipForTests("abt_support_full_long") == ways[2].Value && form.ZoneTooltipForTests("abt_support_full_usdt-trc20") == "",
+                && Reach("abt_support_full_long") && form.ZoneTooltipForTests("abt_support_full_long") == ways[2].Value && form.ZoneTooltipForTests("abt_support_full_usdt-trc20") == "",
                 "support card: an address longer than its row is cut in the middle and shown whole in a tooltip; one that fits is shown as it is");
 
             // The pictures show the card as a release would have it: a few wallets, the whole card on screen.
             Support.SetForTests(new[] { ways[0], ways[1], new SupportWay("btc", "Bitcoin (BTC)", "Bitcoin (BTC)", "bc1qexampleonlyforthepicturexxxxxxxxxxxxxx") });
             string png = Path.Combine(temp, "settings-support-ru.png");
-            form.RenderPreviewToFile(png, "about", 110);
+            form.RenderPreviewToFile(png, "about", 380);
             using (var picture = new Bitmap(png)) Save(picture, "settings-support-ru");
             I18n.CurrentLanguage = "en";
             png = Path.Combine(temp, "settings-support-en.png");
-            form.RenderPreviewToFile(png, "about", 110);
+            form.RenderPreviewToFile(png, "about", 380);
             using (var picture = new Bitmap(png)) Save(picture, "settings-support-en");
             Support.SetForTests(ways);
             form.PaintForTests(0);
@@ -106,14 +115,30 @@ internal static partial class TrayUiTests
             form.PaintForTests(0);
             Check(english[0].StartsWith("usdt-trc20|Copy|") && english[3].StartsWith("page|Open|"), "support card: the buttons follow the language of the interface");
 
-            form.InvokeZoneForTests("abt_support_long"); form.PaintForTests();
+            // What this build really carries: every address is shown whole in a window of the usual size, because
+            // people compare all of it with what they are about to pay to.
+            Support.SetForTests(null);
+            form.PaintForTests(0);
+            string[] real = form.SupportRowsForTests.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            Check(real.Length == Support.BuiltIn.Length && Support.BuiltIn.Select((way, i) => real[i] == way.Id + "|" + (way.IsLink ? "Открыть" : "Копировать") + "|" + way.Value).All(same => same),
+                "support card: every address this build carries is shown whole, not shortened (" + real.Length + " rows)");
+            if (Support.BuiltIn.Length > 0)
+            {
+                png = Path.Combine(temp, "settings-support-built-in-ru.png");
+                form.RenderPreviewToFile(png, "about", 380);
+                using var builtInPicture = new Bitmap(png); Save(builtInPicture, "settings-support-built-in-ru");
+            }
+            Support.SetForTests(ways);
+            form.PaintForTests(0);
+
+            bool pressed = Reach("abt_support_long") && form.InvokeZoneForTests("abt_support_long"); form.PaintForTests();
             rows = form.SupportRowsForTests.Split('\n');
-            Check(copied == ways[2].Value && rows[2].StartsWith("long|Скопировано ✓|") && rows[0].StartsWith("usdt-trc20|Копировать|"),
+            Check(pressed && copied == ways[2].Value && rows[2].StartsWith("long|Скопировано ✓|") && rows[0].StartsWith("usdt-trc20|Копировать|"),
                 "support card: Copy takes the whole address, not the shortened one, and only its own button says that it was copied");
 
             form.CopyTextForTests = _ => throw new System.Runtime.InteropServices.ExternalException("the clipboard is busy");
-            form.InvokeZoneForTests("abt_support_ton"); form.PaintForTests();
-            Check(form.SupportRowsForTests.Split('\n')[1].StartsWith("ton|Копировать|"), "support card: when the clipboard is busy the button does not claim that the address was copied");
+            pressed = Reach("abt_support_ton") && form.InvokeZoneForTests("abt_support_ton"); form.PaintForTests();
+            Check(pressed && form.SupportRowsForTests.Split('\n')[1].StartsWith("ton|Копировать|"), "support card: when the clipboard is busy the button does not claim that the address was copied");
         }
         finally { Support.SetForTests(null); I18n.CurrentLanguage = "ru"; }
     }

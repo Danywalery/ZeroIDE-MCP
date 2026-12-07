@@ -29,7 +29,13 @@ internal static class Support
     /// Name the network in the title: coins sent over another network are lost. The tray UI tests check every
     /// address against the checksum of its network, so a mistyped one does not pass (docs/BUILDING.md).
     /// </summary>
-    internal static readonly SupportWay[] BuiltIn = Array.Empty<SupportWay>();
+    internal static readonly SupportWay[] BuiltIn =
+    {
+        new("usdt-trc20", "USDT · TRON network (TRC-20)", "USDT · сеть TRON (TRC-20)", "TBt6857y6Et5SFVpNNeGD91aDLXKToRzMo"),
+        // The coin of the TON network: it was called Toncoin (TON) until June 2026 and is Gram (GRAM) since.
+        new("gram-ton", "GRAM (Toncoin) · TON network", "GRAM (Toncoin) · сеть TON", "UQB9AOEMFShrNytaP1LXBPVOp0iiGk4EJqiPqe7T1IyHGkh0"),
+        new("btc", "Bitcoin (BTC)", "Bitcoin (BTC)", "19YuEwV1PkUyMqtvgHdWK2Rd46wcG4wPE1"),
+    };
 
     private static IReadOnlyList<SupportWay>? _forTests;
 

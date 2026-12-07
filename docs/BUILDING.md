@@ -41,7 +41,7 @@ The Node.js suites copy the server to a temporary folder and use free ports, a f
 | `.\tests\setup-smoke.ps1` | 22 | the setup file: the real setup program with a stand-in package behind it; the checksum, `/extract`, unpacking next to the installation folder, cleaning up afterwards, a second start |
 | `.\tests\onboarding-helpers.ps1` | 57 | onboarding helper scripts against a temporary MCP server |
 | `dotnet run --project tests/connections-runtime/RuntimeTests.csproj -c Release -- output/renders` | 80 | tray connection runtime; renders UI states to `output/renders` |
-| `dotnet run --project tests/tray-ui/TrayUiTests.csproj -c Release -- output/tray-ui` | 251 | tray palette and logo, message banner with **Open**, risk and diff approval cards, Settings → Changes and undo, updater flow and the update pill in the panel header, anonymous usage statistics (rules, the request on the wire, notice, switch, wizard checkbox), the app's side of the setup file (a package kept for an agent, leftovers removed a day later), the «Support the project» card and the checksums of its addresses; renders to `output/tray-ui` |
+| `dotnet run --project tests/tray-ui/TrayUiTests.csproj -c Release -- output/tray-ui` | 252 | tray palette and logo, message banner with **Open**, risk and diff approval cards, Settings → Changes and undo, updater flow and the update pill in the panel header, anonymous usage statistics (rules, the request on the wire, notice, switch, wizard checkbox), the app's side of the setup file (a package kept for an agent, leftovers removed a day later), the «Support the project» card and the checksums of its addresses; renders to `output/tray-ui` |
 
 CI (`.github/workflows/ci.yml`) runs all of them on every push and pull request.
 
@@ -65,6 +65,6 @@ When a release brings a new Settings section, card, setting or tool, add a line 
 
 ## «Support the project» card
 
-Settings → About shows a **Support the project** card when `Support.BuiltIn` in `tray/Support.cs` holds at least one way to do it: a wallet, whose address a button copies, or an `https://` page, which a button opens. While the list is empty the card is not drawn and the app says nothing about donations. The list is compiled into the program and is never fetched from the network, so an address cannot be replaced from outside.
+Settings → About shows a **Support the project** card, below the statistics card, when `Support.BuiltIn` in `tray/Support.cs` holds at least one way to do it: a wallet, whose address a button copies, or an `https://` page, which a button opens. While the list is empty the card is not drawn and the app says nothing about donations. The list is compiled into the program and is never fetched from the network, so an address cannot be replaced from outside.
 
 To add a wallet, add a line to `Support.BuiltIn` and name the network in its title: coins sent over another network are lost. The tray UI tests check every built-in address against the checksum of its network (TRON, Bitcoin, TON and Ethereum-style addresses) and refuse a network they do not know, so a mistyped address or a Cyrillic look-alike letter fails the tests and the release with them. For another network, first teach `SupportAddressProblem` in `tests/tray-ui/SupportTests.cs` to check it.

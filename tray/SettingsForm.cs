@@ -2376,7 +2376,6 @@ internal sealed partial class SettingsForm : Form
         });
 
         y += rowH + 18f;
-        y = DrawSupportContent(g, x, w, y);
         y = DrawGroupTitle(g, x, y, I18n.T("ANONYMOUS STATISTICS", "АНОНИМНАЯ СТАТИСТИКА"), "about.stats");
         var statsCard = new RectangleF(x, y, w, rowH * 2f);
         DrawCardSurface(g, statsCard);
@@ -2401,6 +2400,9 @@ internal sealed partial class SettingsForm : Form
         DrawPillButtonRight(g, x + w - 16f, y + 16f, I18n.T("Show", "Показать"), ColPillIdle, ColTextPrimary, "abt_stats_what", () => _ctx.ShowUsageStatsDetailsFromUi(this));
 
         y += rowH + 18f;
+        // Below what the app itself does (updates, statistics) and next to the author's contact: a request for
+        // support must not push a setting off the first screen. Its title and its first words still show there.
+        y = DrawSupportContent(g, x, w, y);
         y = DrawGroupTitle(g, x, y, I18n.T("CONTACT", "СВЯЗЬ"));
         var contactCard = new RectangleF(x, y, w, rowH);
         DrawCardSurface(g, contactCard);

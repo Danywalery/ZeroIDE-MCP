@@ -9,6 +9,7 @@
 - Settings → About → **What's new** tells about the installed version when no update is waiting.
 - **Update pill in the tray panel.** When a newer release is found, the panel header shows **Update available** between the title and the MCP switch. It follows the update: **Updating… 42%**, **Update ready**, **Installing…**. One click opens **Settings → About**, where the update is installed. The mini panel adds “· update” to its status line.
 - **One-file installer.** A release now has `ZeroIDE-MCP-Setup.exe`: download it and start it, there is nothing to extract. It checks the package inside against its SHA-256, opens the same setup wizard and removes its temporary files when the wizard closes. No administrator rights. `zeroide-mcp.zip` is still published for the built-in updater, for AI agents and for unpacking by hand; `ZeroIDE-MCP-Setup.exe /extract <folder>` gives the same files.
+- **Support the project.** **Settings → About** has a card with the author's wallets for those who want to say thanks: USDT (TRC-20), GRAM (TON network) and Bitcoin. A button copies the address. The addresses are part of the program and are never loaded from the network.
 - Anonymous statistics on the number of users.
 
 ### Changed
