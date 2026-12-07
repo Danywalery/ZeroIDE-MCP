@@ -6,7 +6,7 @@
   <ItemGroup>
     <EmbeddedResource Include="../../assets/zeroide-logo.ico" LogicalName="ZeroIDE.Logo.ico"/>
     <EmbeddedResource Include="../../docs/RELEASE_NOTES.md" LogicalName="ZeroIDE.ReleaseNotes.md"/>
-    <Compile Include="TrayUiTests.cs"/><Compile Include="GuardianCardTests.cs"/><Compile Include="ChangesTests.cs"/><Compile Include="UsageStatsTests.cs"/><Compile Include="SetupProgramTests.cs"/><Compile Include="WhatsNewTests.cs"/>
+    <Compile Include="TrayUiTests.cs"/><Compile Include="GuardianCardTests.cs"/><Compile Include="ChangesTests.cs"/><Compile Include="UsageStatsTests.cs"/><Compile Include="SetupProgramTests.cs"/><Compile Include="WhatsNewTests.cs"/><Compile Include="SupportTests.cs"/>
     <Compile Include="../../tray/**/*.cs" Exclude="../../tray/obj/**;../../tray/bin/**;../../tray/build/**"/>
     <PackageReference Include="System.Management" Version="10.0.15"/>
   </ItemGroup>

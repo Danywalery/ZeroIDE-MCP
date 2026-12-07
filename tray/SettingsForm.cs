@@ -41,9 +41,15 @@ internal sealed partial class SettingsForm : Form
     private string? _lastHoveredTip;
     private string _tgFeedback = "";
     private DateTime _swarmPromptCopiedAt = DateTime.MinValue;
+    private DateTime _supportCopiedAt = DateTime.MinValue;
+    private string _supportCopiedId = "";
     internal Func<bool>? ConfirmDisableCriticalForTests = null;
     /// <summary>Test hook: the second line of the «update available» banner as it was last drawn.</summary>
     internal string UpdateBannerTextForTests { get; private set; } = "";
+    /// <summary>Tests take what a «Copy» button of the support card copies, so that they leave the clipboard alone.</summary>
+    internal Action<string>? CopyTextForTests = null;
+    /// <summary>The rows of the support card as last drawn, one per line: id|button label|value as shown.</summary>
+    internal string SupportRowsForTests { get; private set; } = "";
 
     private List<ActiveGrantItem> _activeGrants = new();
     private List<AuditRowItem> _auditItems = new();
@@ -2370,6 +2376,7 @@ internal sealed partial class SettingsForm : Form
         });
 
         y += rowH + 18f;
+        y = DrawSupportContent(g, x, w, y);
         y = DrawGroupTitle(g, x, y, I18n.T("ANONYMOUS STATISTICS", "АНОНИМНАЯ СТАТИСТИКА"), "about.stats");
         var statsCard = new RectangleF(x, y, w, rowH * 2f);
         DrawCardSurface(g, statsCard);
@@ -2425,6 +2432,77 @@ internal sealed partial class SettingsForm : Form
         DrawPillButtonRight(g, x + w - 16f, y + 16f, I18n.T("Open…", "Открыть…"), ColPillIdle, ColTextPrimary, "abt_inst", () => DesktopLauncher.OpenFolder(AppContext.BaseDirectory));
 
         return y + rowH + 16f;
+    }
+
+    // «Support the project»: a row of words, then a row for every way from Support.Ways. A wallet row copies its
+    // address, a page row opens the page. A build that carries no ways draws nothing here.
+    private float DrawSupportContent(Graphics g, float x, float w, float y)
+    {
+        var ways = Support.Ways;
+        SupportRowsForTests = "";
+        if (ways.Count == 0) return y;
+
+        float rowH = RowH;
+        y = DrawGroupTitle(g, x, y, I18n.T("SUPPORT THE PROJECT", "ПОДДЕРЖАТЬ ПРОЕКТ"), NewPlaces.SupportKey);
+        DrawCardSurface(g, new RectangleF(x, y, w, rowH * (ways.Count + 1)));
+        DrawSettingRow(g, x, y, w - 20f, rowH, ColRed, "heart",
+            I18n.Format("{0} is free and open source", "{0} бесплатный, с открытым кодом", Theme.ProductName),
+            I18n.T("If it saves you time, you can support its development. Thank you!", "Если программа экономит время, разработку можно поддержать. Спасибо!"),
+            drawDivider: true);
+
+        var rows = new List<string>();
+        for (int i = 0; i < ways.Count; i++)
+        {
+            var way = ways[i];
+            y += rowH;
+            bool copied = !way.IsLink && _supportCopiedId == way.Id && (DateTime.UtcNow - _supportCopiedAt).TotalSeconds < 2.5;
+            string label = way.IsLink ? I18n.T("Open", "Открыть") : copied ? I18n.T("Copied ✓", "Скопировано ✓") : I18n.T("Copy", "Копировать");
+            float left = DrawPillButtonRight(g, x + w - 16f, y + 16f, label, copied ? ColGreen : ColPillIdle, copied ? Color.Black : ColTextPrimary, "abt_support_" + way.Id, () => UseSupportWay(way));
+            string shown = DrawSupportRow(g, x, y, left - 12f - x, rowH, way, drawDivider: i < ways.Count - 1);
+            rows.Add(way.Id + "|" + label + "|" + shown);
+        }
+        SupportRowsForTests = string.Join("\n", rows);
+        return y + rowH + 18f;
+    }
+
+    // A row of the support card: the title says what it is, the line under it is the address or the page as is.
+    // An address that does not fit loses its middle, not its end, and shows whole in a tooltip. Returns the line as shown.
+    private string DrawSupportRow(Graphics g, float x, float y, float textAreaWidth, float rowH, SupportWay way, bool drawDivider)
+    {
+        float tileS = Math.Min(36f, rowH - 16f);
+        var iconRect = new RectangleF(x + 16f, y + (rowH - tileS) / 2f, tileS, tileS);
+        DrawTintTile(g, iconRect, way.IsLink ? IconKind.Globe : IconKind.Wallet, way.IsLink ? ColBlue : ColGreen, 10f, tileS * 0.5f);
+
+        float tx = iconRect.Right + 14f;
+        float maxW = Math.Max(100f, textAreaWidth - (tx - x));
+        Theme.DrawText(g, way.Title, UiBodyStrong, ColTextPrimary, new RectangleF(tx, y + rowH / 2 - 22, maxW, 23f));
+
+        var font = Theme.FontMono(9f);
+        string shown = Support.Fit(way.Value, s => Theme.MeasureText(g, s, font).Width <= maxW);
+        var valueRect = new RectangleF(tx, y + rowH / 2 + 1, maxW, 20f);
+        Theme.DrawText(g, shown, font, ColTextSecondary, valueRect);
+        if (shown != way.Value)
+        {
+            string full = way.Value;
+            _hitZones.Add(new HitZone(valueRect, "abt_support_full_" + way.Id, () => _toolTip.Show(full, this, new Point((int)valueRect.X, (int)valueRect.Bottom + 6), 5000), full));
+        }
+
+        if (drawDivider) Theme.DrawDivider(g, x + 1f, Width - 32f - 16f, y + rowH - 0.5f);
+        return shown;
+    }
+
+    private void UseSupportWay(SupportWay way)
+    {
+        if (way.IsLink) { DesktopLauncher.OpenUrl(way.Value); return; }
+        // The clipboard can be busy. Then nothing was copied, and the button must not say that it was.
+        try { if (CopyTextForTests != null) CopyTextForTests(way.Value); else Clipboard.SetText(way.Value); } catch { return; }
+        _supportCopiedId = way.Id;
+        _supportCopiedAt = DateTime.UtcNow;
+        Invalidate();
+        // Put the label back when the moment has passed, even if the mouse does not move.
+        var back = new System.Windows.Forms.Timer { Interval = 2600 };
+        back.Tick += (_, _) => { back.Stop(); back.Dispose(); if (!IsDisposed) Invalidate(); };
+        back.Start();
     }
 
     private static (Color Col, string Icon, string Title, string Sub) DescribeUpdateStatus(UpdateStateSnapshot st)
@@ -2607,6 +2685,7 @@ internal sealed partial class SettingsForm : Form
         "bulb" => IconKind.Lightbulb,
         "warning" => IconKind.Warning,
         "power" => IconKind.Power,
+        "heart" => IconKind.Heart,
         _ => GlyphToIcon(glyph),
     };
 

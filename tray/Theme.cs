@@ -31,7 +31,7 @@ internal enum IconKind
     Language, Sound, Menu, Globe, Link, ChevronLeft, ChevronUp, Minus, Search, Info,
     Home,
     Shield, ShieldCheck, Image, Lightbulb, Gauge, Server, User, Sliders, FolderLock,
-    History,
+    History, Heart, Wallet,
 }
 
 /// <summary>Colour/metric set for toast & approval cards (card style: glass | light | compact | neon).</summary>
@@ -1277,6 +1277,21 @@ internal static class Theme
                 Poly(12f, 7.5f, 12f, 12f, 15f, 14f);
                 break;
             }
+            case IconKind.Heart:
+                // Two round lobes that meet in a dip at the top and run down to a point.
+                p.StartFigure();
+                p.AddArc(3f, 4f, 9.2f, 9.2f, 135f, 208.1f);
+                p.AddArc(11.8f, 4f, 9.2f, 9.2f, 196.9f, 208.1f);
+                p.AddLine(19.65f, 11.85f, 12f, 20.2f);
+                p.CloseFigure();
+                break;
+            case IconKind.Wallet:
+                // A body, the corner of a flap above it and a clasp with a stud on the right edge.
+                Rect(3f, 6.5f, 18f, 13f, 2.6f);
+                Poly(6f, 6.5f, 15.6f, 3.6f, 17f, 6.5f);
+                Rect(14.6f, 10.9f, 6.4f, 4.2f, 1.6f);
+                Dot(17.2f, 13f, 0.9f);
+                break;
         }
     }
 
