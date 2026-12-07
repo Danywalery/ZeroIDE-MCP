@@ -1665,6 +1665,18 @@ const INSTALL_ROOT = (() => {
   } catch {}
   return null;
 })();
+// The page-check helper shipped next to the server (web-check.mjs): agents run it through run_command to look at
+// a page in a hidden browser. The command is ready to paste: this very Node and the full path of the script.
+const quoteForShell = (text) => (IS_WIN ? "'" + String(text).replace(/'/g, "''") + "'" : "'" + String(text).replace(/'/g, "'\\''") + "'");
+const WEB_CHECK_FILE = path.join(SERVER_DIR, "web-check.mjs");
+const WEB_CHECK_COMMAND = (() => {
+  try { if (!fs.existsSync(WEB_CHECK_FILE)) return ""; } catch { return ""; }
+  return (IS_WIN ? "& " : "") + quoteForShell(process.execPath) + " " + quoteForShell(WEB_CHECK_FILE);
+})();
+// What counts as a look at a page: the helper, or the agent's own way of driving a browser.
+const PAGE_CHECK_COMMAND_RE = /web-check\.mjs|--headless|--remote-debugging|playwright|puppeteer|chrome-devtools|selenium/i;
+// How long a tip about the helper, or a look at a page, stays fresh for one agent.
+const PAGE_TIP_EVERY_MS = 2 * 3600000;
 const ALLOW_SELF_ACCESS = process.env.MCP_ALLOW_SELF_ACCESS === "1";
 const swarmHub = createSwarmHub({
   logDir: LOG_DIR,
@@ -2256,9 +2268,10 @@ async function collectSystemFacts() {
     "$d = [System.Windows.Forms.Screen]::AllScreens | ForEach-Object { '{0}x{1}{2}' -f $_.Bounds.Width, $_.Bounds.Height, $(if ($_.Primary) { ' (primary)' } else { '' }) }",
     "[Console]::Out.Write((@{ os = $o.Caption; build = $o.BuildNumber; ps = $PSVersionTable.PSVersion.ToString(); displays = @($d) } | ConvertTo-Json -Compress))",
   ].join("; ");
-  const [toolOut, winOut] = await Promise.all([
+  const [toolOut, winOut, browserOut] = await Promise.all([
     Promise.all(probes.map(async ([name, cmd]) => [name, await runProbe(cmd, [], true)])),
     IS_WIN ? runProbe("powershell", ["-NoProfile", "-NonInteractive", "-Command", winScript], false) : Promise.resolve(""),
+    WEB_CHECK_COMMAND ? runProbe(process.execPath, [WEB_CHECK_FILE, "--probe"], false) : Promise.resolve(""),
   ]);
   let win = {};
   try { win = JSON.parse(winOut || "{}"); } catch {}
@@ -2292,6 +2305,7 @@ async function collectSystemFacts() {
     disks,
     tools,
   };
+  facts.browser = String(browserOut || "").split(/\r?\n/)[0].trim(); // the browser web-check.mjs would drive, "" when there is none
   systemInfoCache = { at: Date.now(), facts };
   return facts;
 }
@@ -3919,6 +3933,9 @@ const SERVER_INSTRUCTIONS = [
   "- Copy / move / delete / mkdir: use file_ops instead of shell commands. Deleted and overwritten files go to the owner's undo history (the result carries change_id), so the owner can restore them from the tray. Shell deletes (Remove-Item -Recurse, rd /s, del /s) are flagged as high risk and usually wait for approval.",
   "- Starting on an unfamiliar PC: call system_info once (OS, shells, installed dev tools, project dir, what the owner pre-approved) instead of probing with several commands.",
   "- Images (screenshots of a design, photos of an error, generated charts): read_image returns them to you as an image; large ones are downscaled.",
+  ...(WEB_CHECK_COMMAND
+    ? ["- Web pages: after you build or change a page, look at it before you report it done. Through run_command, `" + WEB_CHECK_COMMAND + " <file-or-url>` opens it in a hidden browser (no window, nothing to install) and prints its visible text, console errors and failed requests. Add `--shot out.png` for a screenshot (see it with read_image) and `--click`, `--fill`, `--press` to walk through the page; `--help` lists the rest. Do not write your own browser scripts or install browser libraries for this."]
+    : []),
   "- ZeroIDE protects itself: its config.env, tokens, OAuth and tray state files are not readable or writable by agents, and the tray control channel is off-limits. Do not try to work around it; ask the owner instead.",
   "- Risk: commands and file operations are scored (low/medium/high/critical). High-risk calls may wait for the owner even if the tool is normally allowed; critical ones (formatting disks, wiping system folders, disabling protection) always need a fresh click. Explain why in `note`.",
   "- When a result is ready to look at (a built page, a report, a folder), pass `open` to user_message: the owner gets an 'Open' button in the tray instead of hunting for the path.",
@@ -4057,6 +4074,57 @@ function makeServer(ctx) {
             for (const item of resObj.content) {
               if (item.type === "text") {
                 item.text += nudgeText;
+                break;
+              }
+            }
+          }
+          return resObj;
+        };
+
+        // An agent that changed a web page gets one tip on how to look at it, and one reminder when it closes the
+        // task without having looked. Only for callers that can run commands; API workers get neither.
+        const appendPageCheckNudge = (resObj) => {
+          if (!WEB_CHECK_COMMAND || sessionRef.workerRoot) return resObj;
+          if (!resObj || resObj.isError || !Array.isArray(resObj.content)) return resObj;
+          const now = Date.now();
+          const pages = (agentSlot.pagesChanged || []).filter((page) => now - page.at < PAGE_TIP_EVERY_MS);
+          agentSlot.pagesChanged = pages;
+          let extra = "";
+          if ((name === "write_file" || name === "edit_file") && typeof cleanArgs.path === "string" && /\.html?$/i.test(cleanArgs.path) && !cleanArgs.dryRun) {
+            const runMode = (perms.tools && perms.tools.run_command && perms.tools.run_command.mode) || perms.defaultMode || "ask";
+            if (conf.root || (caller.scope || "full") !== "full" || runMode === "deny") return resObj;
+            const file = resolvePath(cleanArgs.path);
+            const known = pages.find((page) => page.file === file);
+            if (known) known.at = now; else pages.push({ file, at: now });
+            if (pages.length > 20) pages.shift();
+            const knowsHow = now - (agentSlot.pageCheckAtMs || 0) < PAGE_TIP_EVERY_MS;
+            const toldRecently = now - (agentSlot.pageTipAtMs || 0) < PAGE_TIP_EVERY_MS && (!agentSlot.pageTipTitle || agentSlot.pageTipTitle === agentSlot.title);
+            if (!knowsHow && !toldRecently) {
+              agentSlot.pageTipAtMs = now;
+              agentSlot.pageTipTitle = agentSlot.title || "";
+              extra = tr(
+                `\n\nℹ️ [PAGE CHECK]: you changed a web page. Look at it before you report it done: run_command → ${WEB_CHECK_COMMAND} ${quoteForShell(file)} opens it in a hidden browser and prints its visible text, console errors and failed requests. Add --shot out.png (then read_image) to see it, --click "text" or --fill to walk through it; --help lists the rest.`,
+                `\n\nℹ️ [ПРОВЕРКА СТРАНИЦЫ]: ты изменил веб-страницу. Посмотри на неё, прежде чем сообщать о готовности: run_command → ${WEB_CHECK_COMMAND} ${quoteForShell(file)} откроет её в скрытом браузере и покажет видимый текст, ошибки консоли и упавшие запросы. Добавь --shot out.png (и затем read_image), чтобы увидеть её, --click "текст" или --fill, чтобы пройтись по ней; --help покажет остальное.`
+              );
+            }
+          } else if (name === "run_command" && typeof cleanArgs.command === "string" && PAGE_CHECK_COMMAND_RE.test(cleanArgs.command)) {
+            pages.length = 0;
+            agentSlot.pageCheckAtMs = now;
+          } else if (name === "take_screenshot") {
+            pages.length = 0;
+          } else if (name === "task_status" && cleanArgs.status === "done" && pages.length) {
+            const names = pages.slice(-3).map((page) => path.basename(page.file)).join(", ") + (pages.length > 3 ? ", …" : "");
+            const last = quoteForShell(pages[pages.length - 1].file);
+            extra = tr(
+              `\n\n⚠️ [PAGE CHECK]: this task changed web pages (${names}) and nobody has looked at them since. If a page is the result, look at it now: run_command → ${WEB_CHECK_COMMAND} ${last}`,
+              `\n\n⚠️ [ПРОВЕРКА СТРАНИЦЫ]: в этой задаче менялись веб-страницы (${names}), и после правок на них никто не смотрел. Если результат задачи это страница, посмотри на неё сейчас: run_command → ${WEB_CHECK_COMMAND} ${last}`
+            );
+            pages.length = 0;
+          }
+          if (extra) {
+            for (const item of resObj.content) {
+              if (item.type === "text") {
+                item.text += extra;
                 break;
               }
             }
@@ -4244,7 +4312,7 @@ function makeServer(ctx) {
           const feedArgs = name === "task_status" ? { summary: String(cleanArgs.title || "") } : name === "user_message" ? { summary: String(cleanArgs.text || "") } : name === "await_owner" ? { summary: String(cleanArgs.summary || "standby 5m") } : name === "agent_message" ? { summary: String(cleanArgs.text || cleanArgs.action || "") } : { summary: "screenshot" };
           const feedEv = recordToolEvent(name, feedArgs, note, bypassRes && bypassRes.isError ? "failed" : "done");
           feedEv.durationMs = Date.now() - feedStart;
-          return bypassRes;
+          return appendPageCheckNudge(bypassRes);
         }
 
         // ---- Pre-Execution Owner Message Gate (0% Prompt Injection Risk, Instant Delivery) ----
@@ -4501,7 +4569,7 @@ function makeServer(ctx) {
           const res = await handler(cleanArgs, { ...extra, agentSlot, note, caller, confinement: conf, risk, sessionId: sessionRef.sessionId, reusedTransport: Boolean(sessionRef.reusedTransport), explicitAgent: String(explicitAgent || "").trim() });
           ev.durationMs = Date.now() - t0;
           ev.status = res && res.isError ? "error" : "done";
-          return appendTaskProtocolNudge(res);
+          return appendPageCheckNudge(appendTaskProtocolNudge(res));
         } catch (err) {
           ev.durationMs = Date.now() - t0;
           ev.status = "error";
@@ -5732,6 +5800,7 @@ function makeServer(ctx) {
       title: "System info",
       description:
         "One read-only call for the context you would otherwise gather with several commands: Windows version, CPU, memory, disks, displays, user, time zone, PowerShell and installed developer tools (node, npm, python, git, dotnet, java, go, rust, docker, winget). " +
+        (WEB_CHECK_COMMAND ? "It gives the ready command for looking at a web page in a hidden browser. " : "") +
         "It also says how ZeroIDE is set up for you right now: project folder, folder confinement, your access scope, which tools run freely, ask the owner first or are disabled, active temporary grants and where undo history is kept. Call it once at the start of a task.",
       inputSchema: {
         refresh: z.boolean().optional().describe("Probe installed tools again instead of using the 10-minute cache."),
@@ -5765,6 +5834,15 @@ function makeServer(ctx) {
         if (f.powershell) out.push("powershell: " + f.powershell + (IS_WIN ? tr(" (run_command runs Windows PowerShell)", " (run_command запускает Windows PowerShell)") : ""));
         for (const [name, v] of f.tools) out.push(name + ": " + v);
         if (missing.length) out.push(tr("not found: ", "не найдены: ") + missing.join(", "));
+        if (WEB_CHECK_COMMAND && !confined && (caller.scope || "full") === "full" && modeOf("run_command") !== "deny") {
+          out.push("", "== " + tr("Web pages", "Веб-страницы") + " ==");
+          if (f.browser) {
+            out.push(tr("hidden browser: ", "скрытый браузер: ") + f.browser + tr(" (no window, empty profile, nothing to install)", " (без окна, пустой профиль, ставить ничего не нужно)"));
+            out.push(tr("look at a page: ", "посмотреть страницу: ") + WEB_CHECK_COMMAND + tr(" <file-or-url> [--shot out.png] [--click \"text\"]  (through run_command; --help lists every step)", " <файл-или-адрес> [--shot out.png] [--click \"текст\"]  (через run_command; --help покажет все шаги)"));
+          } else {
+            out.push(tr("hidden browser: not found (looking at pages needs Microsoft Edge or Chrome)", "скрытый браузер: не найден (чтобы смотреть страницы, нужен Microsoft Edge или Chrome)"));
+          }
+        }
         out.push("", "== ZeroIDE MCP ==");
         out.push(tr("server: ", "сервер: ") + SERVER_VERSION + tr(", messages in ", ", язык сообщений: ") + LANG);
         out.push(tr("project dir (base for relative paths): ", "папка проекта (база для относительных путей): ") + PROJECT_DIR);

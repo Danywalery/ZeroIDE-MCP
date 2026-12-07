@@ -90,6 +90,7 @@ async function startServer(name, opts = {}) {
   fs.mkdirSync(project, { recursive: true });
   fs.mkdirSync(logs, { recursive: true });
   fs.copyFileSync(serverSrc, path.join(dir, "server.mjs"));
+  if (opts.webCheck) fs.copyFileSync(path.join(repo, "server", "web-check.mjs"), path.join(dir, "web-check.mjs"));
   fs.symlinkSync(deps, path.join(dir, "node_modules"), "junction");
   const token = secret("tok_");
   fs.writeFileSync(path.join(dir, "config.env"), "MCP_TOKEN=" + token + "\r\n", "utf8");
@@ -517,6 +518,57 @@ async function main() {
     check("G8 await_owner switched on still works", !/TOOL_DENIED/.test(w.text), w.text.slice(0, 300));
     const m = await s.call("agent_message", { action: "list_agents" });
     check("G8 agent_message switched on still works", !m.isError && !/TOOL_DENIED/.test(m.text), m.text.slice(0, 300));
+    await s.stop();
+  }
+
+  // ---------------------------------------------------- G9 looking at a page in a hidden browser
+  // The helper (web-check.mjs) sits next to the server in a real installation: the server then tells agents about it.
+  {
+    const s = await startServer("g9-page-check", { webCheck: true, permissions: { version: 1, tools: { ...ALLOW_ALL } } });
+    const instr = String((s.initResult && s.initResult.instructions) || "");
+    check("G9 with the helper installed, the instructions say how to look at a page", /Web pages: /.test(instr) && /web-check\.mjs' <file-or-url>/.test(instr) && /hidden browser/.test(instr), instr.slice(-900));
+    const tools = await s.list();
+    const sysTool = tools.find((t) => t.name === "system_info");
+    check("G9 the helper adds no tool: still 21, system_info mentions the command", tools.length === 21 && !!sysTool && /hidden browser/.test(sysTool.description || ""), tools.length + " tools");
+    const info = await s.call("system_info", {});
+    const hasBrowser = /hidden browser: (?!not found)/.test(info.text);
+    check("G9 system_info has a Web pages section", !info.isError && /== Web pages ==/.test(info.text) && /hidden browser: /.test(info.text), info.text);
+    const ready = (/look at a page: (.+?web-check\.mjs') </.exec(info.text) || [])[1] || "";
+    check("G9 system_info gives the ready command when a browser is installed", hasBrowser ? /^& '.+' '.+web-check\.mjs'$/.test(ready) : !ready, info.text);
+
+    const w1 = await s.call("write_file", { path: "index.html", content: "<!doctype html><title>G9</title><h1>one</h1>", note: "page", agent: "G9" });
+    check("G9 the first change of a page brings a tip with the command and the file", !w1.isError && /\[PAGE CHECK\]/.test(w1.text) && /web-check\.mjs'/.test(w1.text) && w1.text.includes("'" + path.join(s.project, "index.html") + "'"), w1.text);
+    const w2 = await s.call("edit_file", { path: "index.html", oldString: "one", newString: "two", note: "page", agent: "G9" });
+    check("G9 the tip is not repeated on the next change", !w2.isError && !/\[PAGE CHECK\]/.test(w2.text), w2.text);
+    const w3 = await s.call("write_file", { path: "notes.txt", content: "x", note: "notes", agent: "G9" });
+    check("G9 a file that is not a page brings no tip", !w3.isError && !/\[PAGE CHECK\]/.test(w3.text), w3.text);
+    const w4 = await s.call("write_file", { path: "preview.html", content: "<h1>preview</h1>", dryRun: true, note: "preview", agent: "G9b" });
+    check("G9 a dry run changes nothing and brings no tip", !w4.isError && !/\[PAGE CHECK\]/.test(w4.text), w4.text);
+
+    await s.call("task_status", { agent: "G9", title: "Page", status: "running", current: "building" });
+    const d1 = await s.call("task_status", { agent: "G9", title: "Page", status: "done", current: "ready" });
+    check("G9 closing the task without a look at the page brings a reminder", /\[PAGE CHECK\]/.test(d1.text) && /index\.html/.test(d1.text) && /web-check\.mjs'/.test(d1.text), d1.text);
+    const d2 = await s.call("task_status", { agent: "G9", title: "Page", status: "done", current: "ready" });
+    check("G9 the reminder is given once", !/\[PAGE CHECK\]/.test(d2.text), d2.text);
+
+    await s.call("edit_file", { path: "index.html", oldString: "two", newString: "three", note: "page", agent: "G9" });
+    const before = s.tray.approvals.length;
+    const look = await s.call("run_command", { command: hasBrowser ? ready + " index.html --text-limit 200" : "Write-Output 'node web-check.mjs index.html'", note: "look at the page", agent: "G9" });
+    check("G9 the ready command runs as an ordinary low-risk command: no approval card", !look.isError && s.tray.approvals.length === before, look.text.slice(0, 600));
+    check("G9 and it shows the page as it is now" + (hasBrowser ? "" : " (no browser here: skipped)"), !hasBrowser || (/result {2}ok/.test(look.text) && /three/.test(look.text) && /title {3}G9/.test(look.text)), look.text.slice(0, 900));
+    const d3 = await s.call("task_status", { agent: "G9", title: "Page", status: "done", current: "ready" });
+    check("G9 after a look at the page the task closes without a reminder", !/\[PAGE CHECK\]/.test(d3.text), d3.text);
+    const w5 = await s.call("edit_file", { path: "index.html", oldString: "three", newString: "four", note: "page", agent: "G9" });
+    check("G9 an agent that has just used the helper gets no tip about it", !w5.isError && !/\[PAGE CHECK\]/.test(w5.text), w5.text);
+    await s.stop();
+  }
+  {
+    // A source checkout or a test copy has no helper next to the server: nothing about it is said.
+    const s = await startServer("g9-no-helper", { permissions: { version: 1, tools: { ...ALLOW_ALL } } });
+    const instr = String((s.initResult && s.initResult.instructions) || "");
+    const info = await s.call("system_info", {});
+    const w = await s.call("write_file", { path: "index.html", content: "<h1>one</h1>", note: "page", agent: "G9" });
+    check("G9 without the helper nothing is promised: no line, no section, no tip", !/web-check/.test(instr) && !/== Web pages ==/.test(info.text) && !w.isError && !/\[PAGE CHECK\]/.test(w.text), w.text);
     await s.stop();
   }
 }

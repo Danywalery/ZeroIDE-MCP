@@ -34,7 +34,8 @@ The Node.js suites copy the server to a temporary folder and use free ports, a f
 | `node tests/connections-runtime/server-proof.mjs` | 26 | server side of connection checks: minimal health, verifier versus real client |
 | `node tests/security-v04.mjs` | 68 | authentication fails closed, no tokens in URLs, rate and size limits, error format |
 | `node tests/isolated-v04.mjs` | 61 | folder confinement, token scopes, limits and expiry, rotation and revocation, client registration policy, OAuth flow |
-| `node tests/guardian-v05.mjs` | 87 | self-protection, risk ratings and approvals, change history and undo, `file_ops`, `system_info`, `read_image`, `edit_file` batches |
+| `node tests/guardian-v05.mjs` | 102 | self-protection, risk ratings and approvals, change history and undo, `file_ops`, `system_info`, `read_image`, `edit_file` batches, what the server tells agents about looking at web pages |
+| `node tests/web-check.mjs` | 94 | the page-check helper, run against the Edge or Chrome installed on the machine: its report and exit codes, clicks, typing and keys, lists, waiting, screenshots (decoded pixel by pixel), phone sizes, `--serve`, the timeout, and that no browser or profile is left behind. Without a browser the browser checks are skipped; `WEB_CHECK_REQUIRE_BROWSER=1` (CI sets it) makes that a failure |
 | `dotnet run --project tests/connections-v2/Tests.csproj -c Release` | 45 | connection registry |
 | `.\tests\connections-v2\cli-smoke.ps1` | 8 | connection CLI; build it first with `dotnet build tools/ConnectionCtl/ConnectionCtl.csproj -c Release` |
 | `.\tests\installer-smoke.ps1` | 31 | installer and package contract; real runs into a temp folder for `-UsageStats`, an update and a migration |
@@ -48,6 +49,12 @@ CI (`.github/workflows/ci.yml`) runs all of them on every push and pull request.
 If you run tests from a shell started by the tray (for example from an AI session that uses ZeroIDE MCP itself), clear `MCP_*`, `TRAY_*`, `PORT` and `PROJECT_DIR` first. The Node.js suites already build a clean environment for the servers they start.
 
 To see the two real signals of your build arrive, start a collector of your own and run `dotnet run --project tests/tray-ui/TrayUiTests.csproj -c Release -- --usage-live http://127.0.0.1:8790/v1/app`. It refuses the project's real collector (see [USAGE_STATS.md](USAGE_STATS.md)).
+
+## Looking at web pages
+
+`server/web-check.mjs` is a helper for agents, not an MCP tool: they run it through `run_command` to open the page they have just built in a hidden browser. It has no dependencies. It drives the Microsoft Edge or Chrome already on the PC over the DevTools protocol, through a private pipe (no network port), with no window and an empty profile that is deleted afterwards. `node server/web-check.mjs --help` lists the steps (`--click`, `--fill`, `--press`, `--shot` and the rest) and the exit codes.
+
+The server looks for the helper next to itself. When it is there, agents are told about it: a line in the server instructions, a tip when an agent changes an `.html` file, a reminder when a task is closed without a look at the changed page, and a **Web pages** section in `system_info`. A copy of the server without the helper says nothing about it. A release package must carry the file: `release.yml` checks that.
 
 ## Releases
 

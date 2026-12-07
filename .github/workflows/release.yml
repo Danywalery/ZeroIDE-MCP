@@ -77,6 +77,17 @@ jobs:
           node tests/guardian-v05.mjs
           if ($LASTEXITCODE -ne 0) { throw "v0.5 guardian tests failed" }
 
+      - name: Page-check helper tests (a hidden Edge or Chrome on the runner)
+        shell: powershell
+        env:
+          # Without a browser the suite skips its browser checks; here that is a failure.
+          WEB_CHECK_REQUIRE_BROWSER: '1'
+        run: |
+          node --check server/web-check.mjs
+          if ($LASTEXITCODE -ne 0) { throw "web-check.mjs has syntax errors" }
+          node tests/web-check.mjs
+          if ($LASTEXITCODE -ne 0) { throw "Page-check helper tests failed" }
+
       - name: Stage release package
         shell: powershell
         run: |
@@ -88,7 +99,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path staging/tools, staging/docs | Out-Null
           Copy-Item tools/Configure-Connection.ps1, tools/Onboarding.Common.ps1, tools/Onboarding.Ngrok.ps1, tools/Test-LocalMcp.ps1, tools/Setup-Ngrok.ps1, tools/Onboarding.Tailscale.ps1, tools/Setup-Tailscale.ps1, tools/Onboarding.Cloudflare.ps1, tools/Setup-Cloudflare.ps1 staging/tools/
           Copy-Item docs/AGENT_CONNECTIONS.md, docs/RELEASE_NOTES.md, docs/USAGE_STATS.md staging/docs/
-          Copy-Item server/package.json, server/package-lock.json, server/tokens-cli.mjs, server/config.env.example staging/server/
+          Copy-Item server/package.json, server/package-lock.json, server/tokens-cli.mjs, server/web-check.mjs, server/config.env.example staging/server/
           Copy-Item server/node_modules staging/server/node_modules -Recurse
           # The exe sits at the root: started from there it opens the setup wizard, which runs installer/install.ps1.
           Copy-Item tray/build/ZeroIDE-MCP.exe staging/
@@ -98,7 +109,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          foreach ($path in @('AGENT_INSTALL.md','agent-manifest.json','LICENSE','THIRD_PARTY_NOTICES.md','tools/Configure-Connection.ps1','tools/Onboarding.Common.ps1','tools/Onboarding.Ngrok.ps1','tools/Test-LocalMcp.ps1','tools/Setup-Ngrok.ps1','tools/Onboarding.Tailscale.ps1','tools/Setup-Tailscale.ps1','tools/Onboarding.Cloudflare.ps1','tools/Setup-Cloudflare.ps1','docs/AGENT_CONNECTIONS.md','docs/USAGE_STATS.md','server/server.mjs','server/node_modules/@modelcontextprotocol/sdk/package.json','ZeroIDE-MCP.exe','installer/install.ps1')) {
+          foreach ($path in @('AGENT_INSTALL.md','agent-manifest.json','LICENSE','THIRD_PARTY_NOTICES.md','tools/Configure-Connection.ps1','tools/Onboarding.Common.ps1','tools/Onboarding.Ngrok.ps1','tools/Test-LocalMcp.ps1','tools/Setup-Ngrok.ps1','tools/Onboarding.Tailscale.ps1','tools/Setup-Tailscale.ps1','tools/Onboarding.Cloudflare.ps1','tools/Setup-Cloudflare.ps1','docs/AGENT_CONNECTIONS.md','docs/USAGE_STATS.md','server/server.mjs','server/web-check.mjs','server/node_modules/@modelcontextprotocol/sdk/package.json','ZeroIDE-MCP.exe','installer/install.ps1')) {
             if (-not (Test-Path (Join-Path staging $path))) { throw "Package is missing $path" }
           }
           $errors = $null

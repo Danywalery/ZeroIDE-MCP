@@ -1,13 +1,14 @@
 # ZeroIDE MCP 0.7.0
 
-A one-file installer, an update pill in the tray panel and a «new» dot on everything an update brings.
+A one-file installer, agents that look at the pages they build, an update pill in the tray panel and «new» dots.
 
 ## New in 0.7.0
 
-- **One-file installer.** Download `ZeroIDE-MCP-Setup.exe` and start it: there is nothing to extract. It checks the package inside against its SHA-256, opens the setup wizard and removes its temporary files when the wizard closes. No administrator rights. `zeroide-mcp.zip` is still published for the built-in updater, for AI agents and for unpacking by hand.
+- **One-file installer.** Download `ZeroIDE-MCP-Setup.exe` and start it: there is nothing to extract. It checks the package inside against its SHA-256, opens the setup wizard and removes its temporary files when the wizard closes. No administrator rights.
+- **Agents look at the pages they build.** A bundled helper opens a page in a hidden Edge or Chrome: text, console errors, screenshots, clicks and typing. Nothing to install.
 - **Update pill in the tray panel.** When a newer release is found, the panel header shows **Update available**, then **Updating… 42%**, **Update ready** and **Installing…**. One click opens **Settings → About**, where the update is installed.
 - **«New» dots.** After an update a dot marks the Settings sections, cards and tools the new version brought, and the Settings button in the tray panel. A dot goes out once you have opened the place. A new installation shows none.
-- **«What's new» in your language.** A release text now carries English and Russian, and the window and the update banner show the one that matches the interface. **Settings → About → What's new** also tells about the installed version when no update is waiting.
+- **«What's new» in your language.** A release text now carries English and Russian, and the window and the update banner show the one that matches the interface.
 - **Auto-update is on by default for new installations.** An existing installation keeps the setting it already has (**Settings → About**). An update is no longer installed in the middle of the setup wizard: it waits until the wizard is closed.
 - **.NET 10** instead of .NET 8, which Microsoft no longer supports. The installer got smaller.
 - **Support the project.** Wallets for those who want to say thanks (USDT TRC-20, GRAM, BTC): **Settings → About**.
@@ -34,7 +35,7 @@ ZeroIDE checks GitHub Releases on startup and every 12 hours and shows an update
 
 The installer needs no administrator rights, installs to `%LOCALAPPDATA%\ZeroIDE-MCP`, downloads portable Node.js and checks its pinned SHA-256, refuses to overwrite an existing installation, never prints tokens and does not switch MCP on by itself. The tray and the server dependencies come prebuilt; nothing is compiled on your PC.
 
-Success means a real connection from your AI client, not only a passing local check. Never paste keys or tokens into a chat or a log.
+Never paste keys or tokens into a chat or a log.
 
 ## Known limits
 
@@ -46,14 +47,15 @@ Success means a real connection from your AI client, not only a passing local ch
 
 ## По-русски
 
-Установщик одним файлом, плашка обновления в панели трея и точка «новое» на всём, что принесло обновление.
+Установщик одним файлом, агенты сами смотрят на свои страницы, плашка обновления в панели трея и точки «новое».
 
 ### Новое в 0.7.0
 
-- **Установщик одним файлом.** Скачайте `ZeroIDE-MCP-Setup.exe` и запустите: распаковывать ничего не нужно. Он сверяет пакет внутри с его SHA-256, открывает мастер установки и убирает временные файлы, когда мастер закрыт. Права администратора не нужны. `zeroide-mcp.zip` по-прежнему публикуется: для встроенного обновления, для ИИ-агентов и для ручной распаковки.
+- **Установщик одним файлом.** Скачайте `ZeroIDE-MCP-Setup.exe` и запустите: распаковывать ничего не нужно. Он сверяет пакет внутри с его SHA-256, открывает мастер установки и убирает временные файлы, когда мастер закрыт. Права администратора не нужны. Архив `zeroide-mcp.zip` остаётся в релизе.
+- **Агенты смотрят на страницы, которые делают.** Встроенный помощник открывает страницу в скрытом Edge или Chrome: текст, ошибки консоли, скриншоты, клики и ввод. Ставить ничего не нужно.
 - **Плашка обновления в панели трея.** Когда найден новый релиз, в шапке панели появляется «Доступно обновление», затем «Обновление… 42%», «Обновление готово» и «Установка…». Клик открывает «Настройки → О программе», где обновление устанавливается.
 - **Точки «новое».** После обновления точка отмечает разделы настроек, карточки и инструменты, которые принесла новая версия, и кнопку «Настройки» в панели трея. Точка гаснет, когда вы открыли это место. После новой установки точек нет.
-- **«Что нового» на вашем языке.** Текст релиза теперь содержит английскую и русскую части, а окно и баннер обновления показывают ту, что совпадает с языком интерфейса. «Настройки → О программе → Что нового» рассказывает и об установленной версии, когда обновлений нет.
+- **«Что нового» на вашем языке.** Текст релиза теперь содержит английскую и русскую части, а окно и баннер обновления показывают ту, что совпадает с языком интерфейса.
 - **Автообновление включено по умолчанию для новых установок.** Уже установленная программа сохраняет свою настройку («Настройки → О программе»). Обновление больше не ставится посреди мастера установки: оно ждёт, пока мастер закроют.
 - **.NET 10** вместо .NET 8, который Microsoft больше не поддерживает. Установщик стал меньше.
 - **Поддержать проект.** Кошельки для тех, кто хочет сказать спасибо (USDT TRC-20, GRAM, BTC): «Настройки → О программе».
