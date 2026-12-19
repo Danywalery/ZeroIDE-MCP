@@ -1,7 +1,4 @@
-using System;
-using System.Collections.Generic;
 using System.Diagnostics;
-using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -36,6 +33,11 @@ public sealed class PermissionsConfig
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, string>? ModesBeforeSubagents { get; set; }
 
+    // Mode of the collab tool before the collaboration mode was turned on (see CollabMode).
+    [JsonPropertyName("modeBeforeCollab")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ModeBeforeCollab { get; set; }
+
     public static Dictionary<string, ToolPermissionEntry> CreateDefaultTools() => new()
     {
         ["read_file"] = new() { Mode = "allow" },
@@ -59,6 +61,7 @@ public sealed class PermissionsConfig
         ["await_owner"] = new() { Mode = "deny" },
         ["swarm_board"] = new() { Mode = "deny" }, // beta: off until the owner turns the swarm on
         ["swarm_consult"] = new() { Mode = "ask" },
+        ["collab"] = new() { Mode = "deny" }, // beta: off until the owner turns collaboration mode on (docs/COLLAB_MODE.md)
     };
 }
 
@@ -155,7 +158,8 @@ public static class PermissionsStore
         new("user_message", "Agent message", "Сообщение агента", "journal", "Journal", "Журнал", "Shows the agent's message in the tray (display-only, never asks for approval)", "Показывает сообщение агента в трее (только показ, подтверждения не требует)", false),
         new("task_status", "Current task status", "Статус текущей задачи", "journal", "Journal", "Журнал", "Updates the current task card and progress steps in the tray", "Обновляет карточку текущей задачи и этапы работы в трее", false),
         new("agent_message", "Agent messenger", "Мессенджер агентов", "journal", "Journal", "Журнал", "Lets another connected agent send live messages to an active agent", "Позволяет другому агенту отправлять живые сообщения активному агенту", false),
-        new("swarm_board", "Agent swarm (beta)", "Рой агентов (бета)", "journal", "Journal", "Журнал", "Turns on with subagents. Shared task board, file-lease locks and 45s wakeup channel for multi-chat agent swarms", "Включается вместе с субагентами. Общая доска задач, блокировки файлов и канал пробуждения (пульсы 45 с) для роя разных ИИ-чатов", false),
+        new("swarm_board", "Agent swarm (beta)", "Рой агентов (бета)", "journal", "Journal", "Журнал", "Turns on in Settings → Agent modes → Agent swarm. Shared task board, file-lease locks and 45s wakeup channel for multi-chat agent swarms", "Включается в Настройки → Режимы агентов → Рой агентов. Общая доска задач, блокировки файлов и канал пробуждения (пульсы 45 с) для роя разных ИИ-чатов", false),
+        new("collab", "Collaboration table (beta)", "Стол совместной работы (бета)", "journal", "Journal", "Журнал", "Several chats solve one task as equals: they share their tasks, write ideas blind, discuss, vote, split the work and review each other. Higher token use", "Несколько чатов решают одну задачу наравне: делятся задачами, пишут идеи вслепую, обсуждают, голосуют, делят работу и проверяют друг друга. Расход токенов выше", false),
         new("await_owner", "Keep agent connected (5 min)", "Не разрывать связь агента (5 мин)", "journal", "Journal", "Журнал", "Keeps the agent's MCP connection open for 5 min after finishing work so you can test the result on your PC and send quick follow-up tweaks directly from the tray chat in the same context", "Позволяет не разрывать соединение агента с MCP на 5 минут после завершения задачи — удобно, чтобы проверить результат на ПК и сразу отправить правки из трея в тот же контекст, не возвращаясь в чат", false),
     };
 
@@ -332,7 +336,7 @@ public static class PermissionsStore
     }
 
     // Tools with their own on/off switch (standby, beta swarm): presets never change them.
-    private static bool IsPresetExempt(string name) => name is "await_owner" or "swarm_board" or "swarm_consult";
+    private static bool IsPresetExempt(string name) => name is "await_owner" or "swarm_board" or "swarm_consult" or "collab";
 
     public static void ApplyPreset(PermissionsConfig cfg, string preset)
     {
@@ -347,11 +351,11 @@ public static class PermissionsStore
                 continue;
             }
             string mode = preset switch
-                {
-                    "cautious" => (t.IsMutating || t.Name == "journal_entry") ? "ask" : "allow",
-                    "trusting" => t.Name == "run_command" ? "ask" : "allow",
-                    _ => t.IsMutating ? "ask" : "allow", // balanced
-                };
+            {
+                "cautious" => (t.IsMutating || t.Name == "journal_entry") ? "ask" : "allow",
+                "trusting" => t.Name == "run_command" ? "ask" : "allow",
+                _ => t.IsMutating ? "ask" : "allow", // balanced
+            };
             cfg.Tools[t.Name] = new ToolPermissionEntry { Mode = mode };
         }
         Save(cfg);

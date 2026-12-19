@@ -1,14 +1,6 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Drawing.Text;
-using System.IO;
-using System.Linq;
+﻿using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Text.Json;
-using System.Threading.Tasks;
-using System.Windows.Forms;
 
 namespace ZeroIDE.Mcp;
 
@@ -44,6 +36,8 @@ internal sealed partial class SettingsForm : Form
     private DateTime _supportCopiedAt = DateTime.MinValue;
     private string _supportCopiedId = "";
     internal Func<bool>? ConfirmDisableCriticalForTests = null;
+    /// <summary>UI tests answer the «Delete inactive tokens / OAuth connections» questions here instead of a message box.</summary>
+    internal Func<string, bool>? ConfirmDeleteInactiveForTests = null;
     /// <summary>Test hook: the second line of the «update available» banner as it was last drawn.</summary>
     internal string UpdateBannerTextForTests { get; private set; } = "";
     /// <summary>Tests take what a «Copy» button of the support card copies, so that they leave the clipboard alone.</summary>
@@ -65,9 +59,7 @@ internal sealed partial class SettingsForm : Form
     private static readonly Color ColCardBg = Theme.Surface;
     private static readonly Color ColCardBorder = Theme.Border;
     private static readonly Color ColDivider = Theme.Divider;
-    private static readonly Color ColTrough = Theme.SurfaceRaised;
     private static readonly Color ColPillIdle = Theme.SurfaceRaised;
-    private static readonly Color ColPillHover = Theme.SurfaceHover;
     private static readonly Color ColTextPrimary = Theme.TextPrimary;
     private static readonly Color ColTextSecondary = Theme.TextSecondary;
     private static readonly Color ColBlue = Theme.Accent;
@@ -106,7 +98,7 @@ internal sealed partial class SettingsForm : Form
         new("home", "Home", "Главная", Theme.Accent, "home"),
         new("general", "General", "Основные", Theme.TextTertiary, "gear"),
         new("tools", "Tools and permissions", "Инструменты и права", Theme.Accent, "sliders"),
-        new("subagents", "Subagents", "Субагенты", Theme.Info, "user", Beta: true),
+        new("subagents", "Agent modes", "Режимы агентов", Theme.Info, "user", Beta: true), // subagents, swarm, collaboration table
         new("access", "Access", "Доступ", Theme.Success, "user"),
         new("approvals", "Approvals", "Подтверждения", Theme.Warning, "shieldcheck"),
         new("notifications", "Notifications", "Уведомления", Theme.Danger, "bell"),
@@ -122,7 +114,7 @@ internal sealed partial class SettingsForm : Form
     {
         _ctx = ctx;
         _perms = PermissionsStore.Load();
-        _activeSection = string.IsNullOrWhiteSpace(initialSection) ? "tools" : initialSection;
+        SetSection(string.IsNullOrWhiteSpace(initialSection) ? "tools" : initialSection);
 
         Text = I18n.Format("{0} — Settings", "{0} — Настройки", Theme.ProductName);
         Theme.ApplyLogo(this);
@@ -177,9 +169,9 @@ internal sealed partial class SettingsForm : Form
 
     public void NavigateToSection(string section)
     {
-        if (section != _activeSection) LeaveSection();
+        if (SplitSection(section).Section != _activeSection) LeaveSection();
         _perms = PermissionsStore.Load();
-        _activeSection = section;
+        SetSection(section);
         _scrollY = 0;
         if (section == "audit") LoadAuditItems();
         else if (section == "approvals") _ = RefreshGrantsAsync();
@@ -189,6 +181,20 @@ internal sealed partial class SettingsForm : Form
         Activate();
         BringToFront();
         Invalidate();
+    }
+
+    /// <summary>"subagents/swarm" opens a section straight on one of its inner pages (Agent modes → one mode).</summary>
+    private static (string Section, string? View) SplitSection(string section)
+    {
+        int slash = section.IndexOf('/');
+        return slash < 0 ? (section, null) : (section[..slash], section[(slash + 1)..]);
+    }
+
+    private void SetSection(string section)
+    {
+        var (s, view) = SplitSection(section);
+        _activeSection = s;
+        _modeView = s == "subagents" && view is "subagents" or "swarm" or "collab" ? view : null;
     }
 
     /// <summary>The owner leaves the section or closes the window: the «new» dots that have been on screen go out (NewPlaces).</summary>
@@ -405,7 +411,14 @@ internal sealed partial class SettingsForm : Form
             float labelW = SidebarWidth - 72 - (showUpdateDot ? 24 : 0) - (showNewDot ? 22 : 0);
             var navFont = UiFont(10.125f, selected);
             Theme.DrawText(g, item.Title, navFont, selected ? ColTextPrimary : ColTextSecondary, new RectangleF(54, y, labelW, 40));
-            if (item.Beta) BetaBadge.Draw(g, 54f + Theme.MeasureText(g, item.Title, navFont).Width + 8f, y + 20f, 19f);
+            if (item.Beta)
+            {
+                // A long title («Режимы агентов») leaves less room: the badge gets smaller, and goes when it would not fit.
+                float bx = 54f + Theme.MeasureText(g, item.Title, navFont).Width + 8f, limit = row.Right - 2f;
+                if (bx + BetaBadge.Measure(g, 19f) > limit) bx -= 2f;
+                float bh = bx + BetaBadge.Measure(g, 19f) <= limit ? 19f : 16f;
+                if (bx + BetaBadge.Measure(g, bh) <= limit) BetaBadge.Draw(g, bx, y + 20f, bh);
+            }
             if (showUpdateDot)
                 Theme.DrawStatusDot(g, new PointF(SidebarWidth - 26f, y + 20f), 4f, ColBlue, halo: true);
             if (showNewDot)
@@ -471,22 +484,6 @@ internal sealed partial class SettingsForm : Form
         "history" => IconKind.History,
         _ => IconKind.About,
     };
-
-    private static void DrawNavGlyph(Graphics g, RectangleF r, string kind) => DrawNavGlyph(g, r, kind, Color.White);
-
-    private static void DrawNavGlyph(Graphics g, RectangleF r, string kind, Color color)
-    {
-        float size = Math.Max(12f, Math.Min(r.Width, r.Height) * 0.6f);
-        var box = new RectangleF(r.X + (r.Width - size) / 2f, r.Y + (r.Height - size) / 2f, size, size);
-        // Content rows use more literal glyphs than the sidebar navigation.
-        IconKind icon = kind switch
-        {
-            "shield" => IconKind.Lock,
-            "timer" => IconKind.Clock,
-            _ => GlyphToIcon(kind),
-        };
-        Theme.DrawIcon(g, icon, box, color);
-    }
 
     // ============================================================ CONTENT PANE
     private void DrawContentPane(Graphics g)
@@ -658,7 +655,7 @@ internal sealed partial class SettingsForm : Form
         Theme.DrawText(g, sub, PanelTypography.Get(13f), ColTextSecondary, new RectangleF(tx, y + 56f, hero.Right - 20f - tx, 22f));
 
         int tokens = 0;
-        try { tokens = AccessStore.LoadTokens().Tokens.Count(t => !t.Revoked); } catch { }
+        try { tokens = AccessStore.LoadTokens().Tokens.Count(t => AccessStore.GetTokenStatus(t).IsActive); } catch { }
         float chipY = y + 90f;
         float chipsRight = hero.Right - 20f;
         string missedText = I18n.Format("Missed: {0}", "Пропущено: {0}", _ctx.MissedCount);
@@ -681,7 +678,13 @@ internal sealed partial class SettingsForm : Form
         // ---- Key parameters
         y = DrawGroupTitle(g, x, y, I18n.T("KEY PARAMETERS", "КЛЮЧЕВЫЕ ПАРАМЕТРЫ"));
         string preset = PermissionsStore.DetectActivePreset(_perms);
-        string presetName = preset switch { "cautious" => I18n.T("Cautious", "Осторожный"), "balanced" => I18n.T("Balanced", "Сбалансированный"), "trusting" => I18n.T("Trusting", "Доверчивый"), _ => I18n.T("Custom", "Индивидуальный") };
+        string presetName = preset switch
+        {
+            "cautious" => I18n.T("Cautious", "Осторожный"),
+            "balanced" => I18n.T("Balanced", "Сбалансированный"),
+            "trusting" => I18n.T("Trusting", "Доверчивый"),
+            _ => I18n.T("Custom", "Индивидуальный")
+        };
         Color presetColor = preset switch { "cautious" => ColOrange, "balanced" => ColBlue, "trusting" => ColGreen, _ => Theme.Violet };
         int allowed = PermissionsStore.AllTools.Count(t => PermissionsStore.GetToolMode(_perms, t.Name) != "deny");
         bool confined = _perms.Confinement?.Enabled == true;
@@ -848,7 +851,12 @@ internal sealed partial class SettingsForm : Form
         // ---- Parameters (kept from the previous home page)
         y = Math.Max(leftBottom, rightBottom) + 24f;
         y = DrawGroupTitle(g, x, y, I18n.T("PARAMETERS", "ПАРАМЕТРЫ"));
-        string menu = (_ctx.Config.TrayMenuMode ?? "").ToLowerInvariant() switch { "classic" => I18n.T("Classic", "Классика"), "mini" => I18n.T("Mini", "Мини"), _ => I18n.T("Panel", "Панель") };
+        string menu = (_ctx.Config.TrayMenuMode ?? "").ToLowerInvariant() switch
+        {
+            "classic" => I18n.T("Classic", "Классика"),
+            "mini" => I18n.T("Mini", "Мини"),
+            _ => I18n.T("Panel", "Панель")
+        };
         var links = new (string Label, string Value, IconKind Icon, Color Tint, string Section, bool Mono)[] {
             (I18n.T("Project working folder", "Рабочая папка проекта"), _ctx.Config.ProjectDir ?? "", IconKind.Folder, ColBlue, "general", true),
             (I18n.T("MCP port", "Порт MCP"), $"127.0.0.1:{_ctx.Config.Port}", IconKind.Connection, Theme.Info, "connection", true),
@@ -1019,12 +1027,12 @@ internal sealed partial class SettingsForm : Form
     // Agent swarm status inside «Subagents (beta)»: the swarm is part of the subagent mode and has no switch of its own.
     private float DrawSwarmCard(Graphics g, float x, float w, float y, float rowH)
     {
-        bool modeOn = AdviserSwitch.Enabled;
+        bool modeOn = SwarmSwitch.Active;
         bool srvOn = _ctx.CurrentState == "on";
         bool copiedNow = (DateTime.UtcNow - _swarmPromptCopiedAt).TotalSeconds < 2.5;
         DrawCardSurface(g, new RectangleF(x, y, w, rowH));
         string sub = !modeOn
-            ? I18n.T("Turns on together with subagents", "Включается вместе с субагентами")
+            ? I18n.T("Off · turn the swarm on with the switch above", "Выключен · включите рой переключателем выше")
             : !srvOn || !_ctx.SwarmActive
             ? I18n.T("No swarm yet · ask one chat to start it, paste the phrase into the others", "Роя пока нет · попросите один чат собрать рой, в остальные вставьте фразу")
             : (_ctx.SwarmLobbyOpen
@@ -1243,9 +1251,11 @@ internal sealed partial class SettingsForm : Form
     {
         _perms = PermissionsStore.Load();
         y = DrawConfinementCard(g, x, w, y, "acc");
+        y = DrawTokenCleanupCard(g, x, w, y);
 
         // ---------------- SECTION A: BEARER TOKENS (tokens.json) ----------------
         var tokReg = AccessStore.LoadTokens();
+        var tokInactive = AccessStore.SummarizeInactiveTokens(tokReg, DateTime.UtcNow);
         y = DrawGroupTitle(g, x, y, I18n.Format("BEARER ACCESS TOKENS ({0} IN REGISTRY + LEGACY)", "ТОКЕНЫ ДОСТУПА BEARER ({0} В РЕЕСТРЕ + LEGACY)", tokReg.Tokens.Count));
 
         float headerRowH = RowH;
@@ -1254,16 +1264,23 @@ internal sealed partial class SettingsForm : Form
         var tokCardRect = new RectangleF(x, y, w, headerRowH + totalTokenRows * itemRowH);
         DrawCardSurface(g, tokCardRect);
 
+        // «Delete inactive (N)» sits to the left of «+ Create token…», which is drawn below at the right edge.
+        float tokHeaderLeft = x + w - 16f - PillWidth(g, I18n.T("+ Create token…", "+ Создать токен…"));
+        if (tokInactive.Total > 0)
+            tokHeaderLeft = DrawPillButtonRight(g, tokHeaderLeft - 8f, y + 16f,
+                I18n.Format("Delete inactive ({0})", "Удалить неактивные ({0})", tokInactive.Total),
+                Theme.WithAlpha(Theme.Danger, 40), ColRed, "tok_del_inactive", ConfirmDeleteInactiveTokens);
+
         DrawSettingRow(
             g,
             x,
             y,
-            w - 200f,
+            Math.Min(w - 200f, tokHeaderLeft - x - 8f),
             headerRowH,
             ColGreen,
             "key",
             I18n.T("Personal access tokens (tokens.json)", "Персональные токены доступа (tokens.json)"),
-            I18n.T("Only SHA-256 hashes are stored (apw_…). The plain token is shown once at creation", "Хранятся только SHA-256 хеши (apw_…). Открытый токен показывается один раз при создании"),
+            I18n.T("Only SHA-256 hashes are stored (zide_…). The plain token is shown once at creation", "Хранятся только SHA-256 хеши (zide_…). Открытый токен показывается один раз при создании"),
             drawDivider: true);
 
         DrawPillButtonRight(g, x + w - 16f, y + 16f, I18n.T("+ Create token…", "+ Создать токен…"), ColBlue, Color.White, "tok_create", () =>
@@ -1396,11 +1413,18 @@ internal sealed partial class SettingsForm : Form
         var oauthCardRect = new RectangleF(x, y, w, headerRowH + famRows * itemRowH);
         DrawCardSurface(g, oauthCardRect);
 
+        int famInactive = AccessStore.CountInactiveFamilies(oauthStore, DateTime.UtcNow);
+        float famHeaderLeft = x + w - 16f - PillWidth(g, I18n.T("OAuth card test", "Тест OAuth-карточки"));
+        if (famInactive > 0)
+            famHeaderLeft = DrawPillButtonRight(g, famHeaderLeft - 8f, y + 16f,
+                I18n.Format("Delete inactive ({0})", "Удалить неактивные ({0})", famInactive),
+                Theme.WithAlpha(Theme.Danger, 40), ColRed, "fam_del_inactive", ConfirmDeleteInactiveFamilies);
+
         DrawSettingRow(
             g,
             x,
             y,
-            w - 230f,
+            Math.Min(w - 230f, famHeaderLeft - x - 8f),
             headerRowH,
             ColCyan,
             "globe",
@@ -1522,6 +1546,158 @@ internal sealed partial class SettingsForm : Form
         }
 
         return y + 16f;
+    }
+
+    // ============================================================ ACCESS: AUTOMATIC TOKEN CLEANUP
+    private static readonly int[] TokenKeepChoices = { 0, 1, 7, 30 };
+
+    private static string RuDays(int n)
+    {
+        int m10 = n % 10, m100 = n % 100;
+        string word = m10 == 1 && m100 != 11 ? "день" : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? "дня" : "дней";
+        return n + " " + word;
+    }
+
+    private static string EnDays(int n) => n == 1 ? "1 day" : n + " days";
+
+    /// <summary>«… are deleted {0} after they stop working»: «right» / «7 days».</summary>
+    private static string TokenKeepPhrase(int days) => days <= 0
+        ? I18n.T("right", "сразу")
+        : I18n.T(EnDays(days), "через " + RuDays(days));
+
+    private static string TokenKeepShort(int days) => days <= 0
+        ? I18n.T("don't keep", "не хранить")
+        : I18n.T(EnDays(days), RuDays(days));
+
+    private static float PillWidth(Graphics g, string text) =>
+        Math.Max(76f, Theme.MeasureText(g, text, PanelTypography.Get(12.5f, true)).Width + 30f);
+
+    private float DrawTokenCleanupCard(Graphics g, float x, float w, float y)
+    {
+        var cfg = _ctx.Config;
+        int keepDays = Math.Max(0, cfg.TokenCleanupDays);
+        string keep = TokenKeepPhrase(keepDays);
+        float rowH = RowH;
+
+        y = DrawGroupTitle(g, x, y, I18n.T("AUTOMATIC TOKEN CLEANUP", "АВТООЧИСТКА ТОКЕНОВ"), NewPlaces.TokenCleanupKey);
+        DrawCardSurface(g, new RectangleF(x, y, w, rowH * 3f));
+
+        DrawSettingRow(
+            g, x, y, w - 80f, rowH,
+            cfg.TokenCleanupEnabled ? ColGreen : Theme.TextTertiary,
+            "key",
+            I18n.T("Delete personal tokens that stopped working", "Удалять неработающие персональные токены"),
+            I18n.Format("Expired, revoked and out-of-requests tokens are deleted {0} after they stop working",
+                "Истёкшие, отозванные и с исчерпанным лимитом удаляются {0} после того, как перестали работать", keep),
+            drawDivider: true);
+        DrawIosToggle(g, x + w - 62f, y + 20f, cfg.TokenCleanupEnabled, "tokclean_personal", () =>
+        {
+            cfg.TokenCleanupEnabled = !cfg.TokenCleanupEnabled;
+            _ctx.SaveConfigFromUi();
+            _ctx.RunTokenCleanup();
+            Invalidate();
+        });
+        y += rowH;
+
+        DrawSettingRow(
+            g, x, y, w - 80f, rowH,
+            cfg.OAuthCleanupEnabled ? ColCyan : Theme.TextTertiary,
+            "globe",
+            I18n.T("Delete spent OAuth tokens and connections", "Удалять отработавшие токены и подключения OAuth"),
+            I18n.Format("Hourly access tokens go an hour after they expire; disconnected and expired connections {0} after",
+                "Часовые access-токены — через час после истечения; отключённые и истёкшие подключения — {0} после", keep),
+            drawDivider: true);
+        DrawIosToggle(g, x + w - 62f, y + 20f, cfg.OAuthCleanupEnabled, "tokclean_oauth", () =>
+        {
+            cfg.OAuthCleanupEnabled = !cfg.OAuthCleanupEnabled;
+            _ctx.SaveConfigFromUi();
+            _ctx.RunTokenCleanup();
+            Invalidate();
+        });
+        y += rowH;
+
+        bool anyOn = cfg.TokenCleanupEnabled || cfg.OAuthCleanupEnabled;
+        string lastRun;
+        if (!anyOn)
+            lastRun = I18n.T("Automatic cleanup is off: delete inactive tokens with the buttons below", "Автоочистка выключена: удаляйте неактивные токены кнопками ниже");
+        else if (_ctx.LastTokenCleanupAt is DateTime at)
+            lastRun = I18n.Format("Last cleanup: {0} · deleted: {1} · runs every 30 minutes", "Последняя очистка: {0} · удалено: {1} · запуск каждые 30 минут",
+                at.ToString("dd.MM HH:mm"), _ctx.LastTokenCleanup?.Total ?? 0);
+        else
+            lastRun = I18n.T("Runs shortly after the tray starts, then every 30 minutes", "Запускается вскоре после старта трея, затем каждые 30 минут");
+
+        float rx = x + w - 16f;
+        rx = DrawPillButtonRight(g, rx, y + 16f, I18n.Format("Keep: {0} ▾", "Хранить: {0} ▾", TokenKeepShort(keepDays)), ColPillIdle, ColTextPrimary, "tokclean_keep", () =>
+        {
+            ShowPopupOptions(TokenKeepChoices.Select(d => (
+                d <= 0 ? I18n.T("Delete at once", "Удалять сразу")
+                       : I18n.Format("Keep {0}{1}", "Хранить {0}{1}", I18n.T(EnDays(d), RuDays(d)), d == 7 ? I18n.T(" (recommended)", " (рекомендуется)") : ""),
+                d == keepDays,
+                (Action)(() =>
+                {
+                    cfg.TokenCleanupDays = d;
+                    _ctx.SaveConfigFromUi();
+                    _ctx.RunTokenCleanup();
+                    Invalidate();
+                }))).ToArray());
+        }) - 8f;
+        if (anyOn)
+        {
+            rx = DrawPillButtonRight(g, rx, y + 16f, I18n.T("Clean up now", "Очистить сейчас"), ColPillIdle, ColTextPrimary, "tokclean_now", () =>
+            {
+                _ctx.RunTokenCleanup();
+                Invalidate();
+            }) - 8f;
+        }
+
+        DrawSettingRow(
+            g, x, y, rx - x, rowH,
+            anyOn ? ColBlue : Theme.TextTertiary,
+            "timer",
+            I18n.T("How long to keep tokens that stopped working", "Сколько хранить неработающие токены"),
+            lastRun,
+            drawDivider: false);
+
+        return y + rowH + 16f;
+    }
+
+    private bool ConfirmDeleteInactive(string text, string caption)
+    {
+        if (ConfirmDeleteInactiveForTests != null) return ConfirmDeleteInactiveForTests(text);
+        return MessageBox.Show(this, text, caption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+    }
+
+    private void ConfirmDeleteInactiveTokens()
+    {
+        var s = AccessStore.SummarizeInactiveTokens(AccessStore.LoadTokens(), DateTime.UtcNow);
+        if (s.Total == 0) { Invalidate(); return; }
+        var lines = new List<string>();
+        if (s.Expired > 0) lines.Add(I18n.Format("• expired: {0}", "• истёкшие: {0}", s.Expired));
+        if (s.Revoked > 0) lines.Add(I18n.Format("• revoked: {0}", "• отозванные: {0}", s.Revoked));
+        if (s.Exhausted > 0) lines.Add(I18n.Format("• out of requests: {0}", "• с исчерпанным лимитом: {0}", s.Exhausted));
+        string text = I18n.Format("Delete {0} tokens that no longer work?", "Удалить неработающие токены ({0})?", s.Total)
+            + "\n\n" + string.Join("\n", lines);
+        if (s.OAuth > 0)
+            text += "\n\n" + I18n.Format("{0} of them are hourly OAuth access tokens: a connected service simply gets a new one.",
+                "Из них {0} — часовые access-токены OAuth: подключённый сервис просто получит новый.", s.OAuth);
+        text += "\n\n" + I18n.T("Active tokens and the legacy token from config.env stay. Deleted tokens cannot be restored.",
+            "Активные токены и legacy-токен из config.env останутся. Удалённые токены восстановить нельзя.");
+        if (!ConfirmDeleteInactive(text, I18n.T("Delete inactive tokens", "Удаление неактивных токенов"))) return;
+        AccessStore.DeleteInactiveTokens();
+        Invalidate();
+    }
+
+    private void ConfirmDeleteInactiveFamilies()
+    {
+        int n = AccessStore.CountInactiveFamilies(AccessStore.LoadOAuth(), DateTime.UtcNow);
+        if (n == 0) { Invalidate(); return; }
+        string text = I18n.Format(
+            "Delete {0} disconnected or expired OAuth connections?\n\nThe access tokens issued to them are deleted too. To use such a service again, connect it anew and approve its card. Active connections stay.",
+            "Удалить отключённые и истёкшие подключения OAuth ({0})?\n\nВместе с ними удаляются выданные им access-токены. Чтобы снова пользоваться таким сервисом, подключите его заново и подтвердите карточку. Активные подключения останутся.",
+            n);
+        if (!ConfirmDeleteInactive(text, I18n.T("Delete inactive OAuth connections", "Удаление неактивных подключений OAuth"))) return;
+        AccessStore.DeleteInactiveOAuthFamilies();
+        Invalidate();
     }
 
     private static void DrawInlineTag(Graphics g, float x, float y, string text, Color accent)
@@ -1692,6 +1868,7 @@ internal sealed partial class SettingsForm : Form
                             if (res != DialogResult.Yes) return;
                         }
                         if (pickedMode == "deny" && curMode != "deny" && !SubagentMode.ConfirmToolOff(this, _perms, tool.Name, plainToolTitle)) return;
+                        if (pickedMode == "deny" && tool.Name == CollabMode.Tool && CollabSwitch.Enabled) { CollabSwitch.Set(false); _perms.ModeBeforeCollab = null; } // the table cannot work without its tool
                         PermissionsStore.SetToolMode(_perms, tool.Name, pickedMode);
                         if (tool.Name == "await_owner" && pickedMode == "deny" && _ctx.HoldAfterTask)
                             _ = _ctx.SetHoldAfterTaskAsync(false);
@@ -2174,7 +2351,12 @@ internal sealed partial class SettingsForm : Form
         var detailFont = Theme.FontMono(9.5f);
         using var secBrush = new SolidBrush(ColTextSecondary);
         using var priBrush = new SolidBrush(ColTextPrimary);
-        var noWrap = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap, LineAlignment = StringAlignment.Center };
+        var noWrap = new StringFormat
+        {
+            Trimming = StringTrimming.EllipsisCharacter,
+            FormatFlags = StringFormatFlags.NoWrap,
+            LineAlignment = StringAlignment.Center
+        };
 
         for (int i = 0; i < _auditItems.Count; i++)
         {
@@ -2630,7 +2812,13 @@ internal sealed partial class SettingsForm : Form
         "search" => IconKind.Search,
         "job" => IconKind.Clock,
         "terminal" => IconKind.Terminal,
-        _ => tool switch { "take_screenshot" => IconKind.Image, "run_command" => IconKind.Terminal, "user_message" or "task_status" => IconKind.Notifications, _ => IconKind.Tools },
+        _ => tool switch
+        {
+            "take_screenshot" => IconKind.Image,
+            "run_command" => IconKind.Terminal,
+            "user_message" or "task_status" => IconKind.Notifications,
+            _ => IconKind.Tools
+        },
     };
 
     private static string TimeAgo(string ts)
@@ -3096,7 +3284,7 @@ internal sealed partial class SettingsForm : Form
 
     public void RenderPreviewToFile(string filePath, string section, int scrollY = 0)
     {
-        _activeSection = section;
+        SetSection(section);
         _scrollY = Math.Max(0, scrollY);
         var shown = _newShown.ToArray(); // a preview is not a visit: it puts no «new» dot out
         if (section == "changes") LoadChangesNow();

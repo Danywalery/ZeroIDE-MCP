@@ -10,9 +10,9 @@ const check = (n, c, x = "") => { if (c) console.log("PASS: " + n); else { failu
 const j = async (res) => { try { return await res.json(); } catch { return {}; } };
 
 // 1. metadata
-let prm = await j(await fetch(ROOT + "/.well-known/oauth-protected-resource"));
+const prm = await j(await fetch(ROOT + "/.well-known/oauth-protected-resource"));
 check("PRM resource + AS", prm.resource === ROOT + "/mcp" && Array.isArray(prm.authorization_servers), JSON.stringify(prm).slice(0, 120));
-let asm = await j(await fetch(ROOT + "/.well-known/oauth-authorization-server"));
+const asm = await j(await fetch(ROOT + "/.well-known/oauth-authorization-server"));
 check("AS metadata endpoints + S256", asm.token_endpoint === ROOT + "/oauth/token" && (asm.code_challenge_methods_supported || []).includes("S256"), JSON.stringify(asm).slice(0, 120));
 
 // 2. DCR
@@ -79,15 +79,15 @@ let flow = await authorizeFlow("mcp.readwrite");
 check("consent approved via tray", flow.status.status === "approved", JSON.stringify(flow.status).slice(0, 120));
 const codeUrl = new URL(flow.status.redirect);
 const code = codeUrl.searchParams.get("code");
-check("code + state returned", !!code && codeUrl.searchParams.get("state") === "xyz123", flow.status.redirect.slice(0, 120));
-let bad = await tokenRequest({ grant_type: "authorization_code", code, client_id: client.client_id, redirect_uri: REDIRECT, code_verifier: "wrong-verifier-wrong-verifier-wrong-12" });
+check("code + state returned", !!code && code.startsWith("zidec_") && codeUrl.searchParams.get("state") === "xyz123", flow.status.redirect.slice(0, 120));
+const bad = await tokenRequest({ grant_type: "authorization_code", code, client_id: client.client_id, redirect_uri: REDIRECT, code_verifier: "wrong-verifier-wrong-verifier-wrong-12" });
 check("wrong PKCE verifier rejected", bad.status === 400 && bad.body.error === "invalid_grant", JSON.stringify(bad.body).slice(0, 100));
 // note: the failed PKCE attempt must NOT burn the code in our implementation order? code is marked used before PKCE check -> use a fresh flow for the good exchange
 flow = await authorizeFlow("mcp.readwrite");
 const code2 = new URL(flow.status.redirect).searchParams.get("code");
-let good = await tokenRequest({ grant_type: "authorization_code", code: code2, client_id: client.client_id, redirect_uri: REDIRECT, code_verifier: flow.verifier });
-check("token exchange ok", good.status === 200 && !!good.body.access_token && !!good.body.refresh_token, JSON.stringify(good.body).slice(0, 120));
-let reuse = await tokenRequest({ grant_type: "authorization_code", code: code2, client_id: client.client_id, redirect_uri: REDIRECT, code_verifier: flow.verifier });
+const good = await tokenRequest({ grant_type: "authorization_code", code: code2, client_id: client.client_id, redirect_uri: REDIRECT, code_verifier: flow.verifier });
+check("token exchange ok", good.status === 200 && !!good.body.access_token && good.body.access_token.startsWith("zide_") && !!good.body.refresh_token && good.body.refresh_token.startsWith("zider_"), JSON.stringify(good.body).slice(0, 120));
+const reuse = await tokenRequest({ grant_type: "authorization_code", code: code2, client_id: client.client_id, redirect_uri: REDIRECT, code_verifier: flow.verifier });
 check("code reuse rejected", reuse.status === 400 && reuse.body.error === "invalid_grant");
 const access1 = good.body.access_token, refresh1 = good.body.refresh_token;
 
@@ -98,12 +98,12 @@ mc = await mcpCall(access1, "run_command", { command: "echo hi" });
 check("oauth readwrite blocks exec by scope", mc.isError && mc.text.includes("TOKEN_SCOPE_DENIED"), (mc.text || "").slice(0, 110));
 
 // 8. refresh rotation + reuse detection
-let rot = await tokenRequest({ grant_type: "refresh_token", refresh_token: refresh1, client_id: client.client_id });
+const rot = await tokenRequest({ grant_type: "refresh_token", refresh_token: refresh1, client_id: client.client_id });
 check("refresh rotates", rot.status === 200 && !!rot.body.access_token && rot.body.refresh_token !== refresh1, JSON.stringify(rot.body).slice(0, 90));
 const access2 = rot.body.access_token, refresh2 = rot.body.refresh_token;
-let reuseOld = await tokenRequest({ grant_type: "refresh_token", refresh_token: refresh1, client_id: client.client_id });
+const reuseOld = await tokenRequest({ grant_type: "refresh_token", refresh_token: refresh1, client_id: client.client_id });
 check("old refresh reuse rejected", reuseOld.status === 400, "HTTP " + reuseOld.status);
-let afterKill = await tokenRequest({ grant_type: "refresh_token", refresh_token: refresh2, client_id: client.client_id });
+const afterKill = await tokenRequest({ grant_type: "refresh_token", refresh_token: refresh2, client_id: client.client_id });
 check("family dead after reuse (new refresh invalid)", afterKill.status === 400, "HTTP " + afterKill.status);
 mc = await mcpCall(access2, "read_file", { path: path.join(BASE, "project", "jail", "inside.txt") });
 check("family access token revoked after reuse", mc.httpStatus === 401, JSON.stringify(mc).slice(0, 110));
@@ -117,7 +117,7 @@ fs.writeFileSync(MODE_FILE, "allow");
 // 10. revoke endpoint
 flow = await authorizeFlow("mcp.read");
 const code3 = new URL(flow.status.redirect).searchParams.get("code");
-let g3 = await tokenRequest({ grant_type: "authorization_code", code: code3, client_id: client.client_id, redirect_uri: REDIRECT, code_verifier: flow.verifier });
+const g3 = await tokenRequest({ grant_type: "authorization_code", code: code3, client_id: client.client_id, redirect_uri: REDIRECT, code_verifier: flow.verifier });
 check("second flow tokens ok", g3.status === 200 && !!g3.body.access_token);
 await fetch(ROOT + "/oauth/revoke", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token: g3.body.access_token }).toString() });
 mc = await mcpCall(g3.body.access_token, "read_file", { path: path.join(BASE, "project", "jail", "inside.txt") });

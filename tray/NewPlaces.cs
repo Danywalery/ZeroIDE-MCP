@@ -26,6 +26,8 @@ internal sealed class NewPlaces
     private const string NotesSection = "about";
     /// <summary>The «Support the project» card in Settings → About.</summary>
     public const string SupportKey = "about.support";
+    /// <summary>The «Automatic token cleanup» card in Settings → Access.</summary>
+    public const string TokenCleanupKey = "access.tokencleanup";
 
     /// <summary>What is new, by version. When a release brings a section, a card, a setting or a tool, add a line here
     /// and draw the dot where that place is drawn (SettingsForm.DrawNewDot asks by the key).</summary>
@@ -36,6 +38,9 @@ internal sealed class NewPlaces
         var list = new List<NewPlace>
         {
             new("0.7.0", "about.stats", "about"), // Settings → About → Anonymous statistics
+            new("0.7.0", TokenCleanupKey, "access"), // Settings → Access → Automatic token cleanup
+            new("0.7.0", ToolKey("collab"), "tools"), // Settings → Tools → Collaboration table (beta)
+            new("0.7.0", "subagents", "subagents"), // Settings → Agent modes (whole section)
         };
         // The card is drawn only by a build that carries at least one way to support the project (Support.BuiltIn),
         // and a dot for a place that is never drawn would never go out.

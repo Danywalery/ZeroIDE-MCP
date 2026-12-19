@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+
 namespace ZeroIDE.Mcp;
 
 // One model turn for an API worker. The MCP server runs the tool loop through its own permission
@@ -70,7 +71,16 @@ internal static partial class SwarmAdvisers
                         if (msg.ValueKind != JsonValueKind.Object) return Error(I18n.T("The service returned an answer without a message.", "Сервис вернул ответ без сообщения."));
                         Starts.Enqueue(DateTime.UtcNow);
                         string? finish = choice.TryGetProperty("finish_reason", out var fr) && fr.ValueKind == JsonValueKind.String ? fr.GetString() : null;
-                        return JsonSerializer.Serialize(new { ok = true, provider = p.Name, providerId = id, model, finish, message = JsonNode.Parse(msg.GetRawText()), selection = trail.Count > 0 ? I18n.T("switched: ", "переключение: ") + string.Join(", ", trail) : null });
+                        return JsonSerializer.Serialize(new
+                        {
+                            ok = true,
+                            provider = p.Name,
+                            providerId = id,
+                            model,
+                            finish,
+                            message = JsonNode.Parse(msg.GetRawText()),
+                            selection = trail.Count > 0 ? I18n.T("switched: ", "переключение: ") + string.Join(", ", trail) : null
+                        });
                     }
                     catch (ProviderFault f) when (f.Balance)
                     {

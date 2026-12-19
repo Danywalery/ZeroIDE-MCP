@@ -131,7 +131,7 @@ if ($MigrateFrom) {
 # The release zip ships the app at the package root; a source tree builds it into tray\build.
 $trayExe = @((Join-Path $root 'ZeroIDE-MCP.exe'), (Join-Path $root 'tray\build\ZeroIDE-MCP.exe')) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $trayExe) { throw "Incomplete release package: ZeroIDE-MCP.exe. Download zeroide-mcp.zip from Releases." }
-foreach ($required in @('server\server.mjs','tools\Configure-Connection.ps1','tools\Onboarding.Common.ps1','tools\Onboarding.Ngrok.ps1','tools\Test-LocalMcp.ps1','tools\Setup-Ngrok.ps1','tools\Onboarding.Tailscale.ps1','tools\Setup-Tailscale.ps1','tools\Onboarding.Cloudflare.ps1','tools\Setup-Cloudflare.ps1','docs\AGENT_CONNECTIONS.md')) {
+foreach ($required in @('server\server.mjs','server\risk-rules.json','tools\Configure-Connection.ps1','tools\Onboarding.Common.ps1','tools\Onboarding.Ngrok.ps1','tools\Test-LocalMcp.ps1','tools\Setup-Ngrok.ps1','tools\Onboarding.Tailscale.ps1','tools\Setup-Tailscale.ps1','tools\Onboarding.Cloudflare.ps1','tools\Setup-Cloudflare.ps1','docs\AGENT_CONNECTIONS.md')) {
     if (-not (Test-Path (Join-Path $root $required))) { throw "Incomplete release package: $required. Download zeroide-mcp.zip from Releases." }
 }
 if ($Update) { Step "Updating $dest" } else { Step "Installing into $dest" }

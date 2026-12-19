@@ -83,6 +83,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Older v0.4 server suites failed" }
           node tests/guardian-v05.mjs
           if ($LASTEXITCODE -ne 0) { throw "v0.5 guardian tests failed" }
+          node tests/collab-v07.mjs
+          if ($LASTEXITCODE -ne 0) { throw "v0.7 collaboration table tests failed" }
 
       - name: Page-check helper tests (a hidden Edge or Chrome on the runner)
         shell: powershell

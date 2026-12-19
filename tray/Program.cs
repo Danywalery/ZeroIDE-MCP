@@ -10,16 +10,13 @@
 // Build: see docs/BUILDING.md.
 
 using System.Diagnostics;
-using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Globalization;
 using System.Management;
-using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using System.Windows.Forms;
 
 namespace ZeroIDE.Mcp;
 
@@ -65,6 +62,10 @@ internal sealed class TrayConfig
     public bool AutoUpdateEnabled { get; set; } = true;   // on by default for new installations; applies only when MCP server is off
     public bool UsageStatsEnabled { get; set; } = true;   // anonymous usage pulse (docs/USAGE_STATS.md); off = nothing is ever sent
     public bool UsageStatsNoticeShown { get; set; } = false; // the owner has been told about it: by the installer checkbox or by the one-time notice
+    // Automatic token cleanup (Settings → Access, AccessStore.AutoCleanup): at tray start and every 30 minutes.
+    public bool TokenCleanupEnabled { get; set; } = true;  // delete personal tokens that stopped working (expired, revoked, out of requests)
+    public bool OAuthCleanupEnabled { get; set; } = true;  // delete spent hourly OAuth access tokens, disconnected or expired OAuth connections
+    public int TokenCleanupDays { get; set; } = 7;         // how long a token that stopped working is kept; 0 = deleted at once
     // «New» dots after an update (NewPlaces).
     public bool FreshInstall { get; set; } = false;       // install.ps1 writes true for a new installation: nothing is «new» to an owner who has just installed
     public string LastRunVersion { get; set; } = "";      // the version that ran last; empty until 0.7.0 has run once
@@ -80,6 +81,7 @@ internal static class ScreenshotArchiveConfig
 {
     public static bool Enabled;
     public static string Dir = "";
+
     public static void Refresh(TrayConfig cfg)
     {
         Enabled = cfg.SaveScreenshots;
@@ -121,9 +123,14 @@ internal static class Program
     }
 
     private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+
     // KILL_ON_JOB_CLOSE is valid with ExtendedLimitInformation (9), not Basic (2).
     [StructLayout(LayoutKind.Sequential, Pack = 8)]
-    private struct IO_COUNTERS { public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount, ReadTransferCount, WriteTransferCount, OtherTransferCount; }
+    private struct IO_COUNTERS
+    {
+        public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount, ReadTransferCount, WriteTransferCount, OtherTransferCount;
+    }
+
     [StructLayout(LayoutKind.Sequential, Pack = 8)]
     private struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
     {
@@ -131,8 +138,10 @@ internal static class Program
         public IO_COUNTERS IoInfo;
         public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
     }
+
     [DllImport("kernel32.dll", EntryPoint = "CloseHandle")]
     private static extern bool CloseKillJobHandle(IntPtr handle);
+
     private const int JobObjectExtendedLimitInformation = 9;
 
     // Kill-on-close job: if this tray process dies (kill, crash), Windows
@@ -270,6 +279,33 @@ internal sealed partial class TrayContext : ApplicationContext
     private SynchronizationContext? _uiCtx;
     private AppUpdater? _updater;
     private readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 15_000 };
+    private readonly System.Windows.Forms.Timer _tokenCleanupTimer = new() { Interval = 20_000 }; // first run shortly after start, then every 30 min
+
+    /// <summary>When automatic token cleanup last ran and what it deleted (shown in Settings → Access).</summary>
+    public DateTime? LastTokenCleanupAt { get; private set; }
+    public AccessStore.CleanupResult LastTokenCleanup { get; private set; } = AccessStore.CleanupResult.None;
+
+    /// <summary>Runs automatic token cleanup with the current settings. Safe to call at any time on the UI thread.</summary>
+    public AccessStore.CleanupResult RunTokenCleanup()
+    {
+        var result = AccessStore.CleanupResult.None;
+        try
+        {
+            result = AccessStore.AutoCleanup(_cfg.TokenCleanupEnabled, _cfg.OAuthCleanupEnabled, Math.Max(0, _cfg.TokenCleanupDays), DateTime.UtcNow);
+        }
+        catch (Exception ex)
+        {
+            Log("token cleanup failed: " + ex.GetType().Name);
+        }
+        LastTokenCleanupAt = DateTime.Now;
+        LastTokenCleanup = result;
+        if (result.Total > 0)
+        {
+            Log($"token cleanup: personal={result.Tokens} oauth_access={result.OAuthTokens} oauth_connections={result.Families} oauth_clients={result.Clients}");
+            if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.Invalidate();
+        }
+        return result;
+    }
 
     internal AppUpdater Updater => _updater ??= CreateUpdater();
 
@@ -349,7 +385,8 @@ internal sealed partial class TrayContext : ApplicationContext
             (text, kind, persistent, id) => uiCtx.Post(_ => SetUserMessage(text, kind, persistent, id), null),
             () => GetDebugStateJson(),
             (title, current, done, next, startedAt, agent) => uiCtx.Post(_ => SetTaskStatus(title, current, done, next, startedAt, agent), null),
-            (method, path, body) => {
+            (method, path, body) =>
+            {
                 var result = new TaskCompletionSource<(int, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
                 uiCtx.Post(async _ => { try { result.SetResult(await HandleConnectionApi(method, path, body)); } catch { result.TrySetResult((500, "{}")); } }, null);
                 return result.Task;
@@ -384,6 +421,17 @@ internal sealed partial class TrayContext : ApplicationContext
                     _ = Updater.CheckAsync(_cfg.AutoUpdateEnabled, userInitiated: false);
             };
             _updateTimer.Start();
+        }
+        // Previews and UI tests seed sample tokens into tokens.json: cleanup must not touch them.
+        string[] cleanupArgs = Environment.GetCommandLineArgs();
+        if (Array.IndexOf(cleanupArgs, "--render-previews") < 0 && !demoUpdate)
+        {
+            _tokenCleanupTimer.Tick += (_, _) =>
+            {
+                _tokenCleanupTimer.Interval = 30 * 60 * 1000;
+                RunTokenCleanup();
+            };
+            _tokenCleanupTimer.Start();
         }
         Log("tray v0.2.1 started (server off)");
         string[] bootArgs = Environment.GetCommandLineArgs();
@@ -429,6 +477,7 @@ internal sealed partial class TrayContext : ApplicationContext
     private SetupWizardForm? _setupForm;
     // Read by the updater from its worker thread: an open connect wizard counts as busy, like a running MCP server.
     private volatile bool _setupWizardOpen;
+
     /// <summary>Connect wizard: which AI, how to reach this PC, hand-off to the client. Reopenable from Connection.</summary>
     public void OpenSetupWizard(string? initialStep = null)
     {
@@ -450,6 +499,7 @@ internal sealed partial class TrayContext : ApplicationContext
         }
         catch (Exception ex) { Log("setup wizard error: " + ex.Message); }
     }
+
     public void MarkSetupCompleted()
     {
         if (_cfg.SetupCompleted) return;
@@ -517,6 +567,12 @@ internal sealed partial class TrayContext : ApplicationContext
     internal IReadOnlyList<AgentTaskState> AllKnownAgents => _agentTasks;
     internal IReadOnlyList<OwnerMessageStatusItem> OwnerMessages => _ownerMessages;
     internal IReadOnlyList<ChatHistoryItem> ChatHistory => _chatHistory;
+    // A tray popup is recreated when it loses focus. Keep only this session's local draft and send guard.
+    internal string? AgentChatDraft { get; set; }
+    internal string? AgentChatDraftTarget { get; set; }
+    internal int AgentChatDraftRevision { get; set; }
+    internal bool AgentChatSending { get; set; }
+
     internal int StandbyRemainingSec =>
         CurrentSelectedTask?.StandbyRemainingSec > 0
             ? CurrentSelectedTask.StandbyRemainingSec
@@ -553,6 +609,7 @@ internal sealed partial class TrayContext : ApplicationContext
         if (!link.Open()) Balloon(I18n.T("Cannot open", "Не удалось открыть"), I18n.T("The file or folder no longer exists.", "Файл или папка больше не существуют."));
         else Log("user message link opened: " + link.Kind);
     }
+
     internal IReadOnlyList<McpToolEvent> RecentEvents => _recentEvents;
     internal string TaskTitle => CurrentSelectedTask?.Title ?? "";
     internal string TaskCurrent => CurrentSelectedTask?.Current ?? "";
@@ -617,7 +674,14 @@ internal sealed partial class TrayContext : ApplicationContext
                 taskStartedAt = TaskStartedAt?.ToString("o"),
                 taskUpdatedAt = TaskUpdatedAt.ToString("o"),
                 activeAgentTasks = ActiveAgentTasks.Select(a => new { a.AgentId, a.AgentName, a.Title, a.Current }).ToArray(),
-                recentEvents = _recentEvents.Select(e => new { e.Id, e.Tool, e.Ts, e.Status, detail = (e.Detail ?? "").Length > 80 ? (e.Detail ?? "")[..80] : (e.Detail ?? "") }).ToArray(),
+                recentEvents = _recentEvents.Select(e => new
+                {
+                    e.Id,
+                    e.Tool,
+                    e.Ts,
+                    e.Status,
+                    detail = (e.Detail ?? "").Length > 80 ? (e.Detail ?? "")[..80] : (e.Detail ?? "")
+                }).ToArray(),
                 logFileExists = File.Exists(Path.Combine(LogDirPath, "tray.log")),
             });
         }
@@ -1436,134 +1500,134 @@ internal sealed partial class TrayContext : ApplicationContext
             _confinementEnabled = savedConf;
             _confinementRoot = savedConfRoot;
 
-        // 2. 4 Card Styles (Informational Toast + Approval Card stacked cleanly)
-        var styleKeys = new (string Key, string Label)[]
-        {
+            // 2. 4 Card Styles (Informational Toast + Approval Card stacked cleanly)
+            var styleKeys = new (string Key, string Label)[]
+            {
             ("glass", "1. Glass"),
             ("light", "2. Apple Light"),
             ("compact", "3. Compact"),
             ("neon", "4. Neon"),
-        };
+            };
 
-        int styleW = Math.Max(TrayToastManager.CardWidth, ApprovalToastManager.CardWidth) + 44;
-        int styleH = 34 + TrayToastManager.StandardCardHeight + 20 + ApprovalToastManager.ToolCardHeight + 20;
-        using var gridBmp = new Bitmap(styleW * 2 + 60, (styleH + 20) * 2 + 36, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-        using (var gg = Graphics.FromImage(gridBmp))
-        {
-            gg.SmoothingMode = SmoothingMode.AntiAlias;
-            gg.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            gg.Clear(Color.FromArgb(18, 18, 22));
-
-            for (int i = 0; i < styleKeys.Length; i++)
+            int styleW = Math.Max(TrayToastManager.CardWidth, ApprovalToastManager.CardWidth) + 44;
+            int styleH = 34 + TrayToastManager.StandardCardHeight + 20 + ApprovalToastManager.ToolCardHeight + 20;
+            using var gridBmp = new Bitmap(styleW * 2 + 60, (styleH + 20) * 2 + 36, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (var gg = Graphics.FromImage(gridBmp))
             {
-                var (styleKey, label) = styleKeys[i];
-                int col = i % 2;
-                int row = i / 2;
-                int cellX = 20 + col * (styleW + 20);
-                int cellY = 18 + row * (styleH + 20);
+                gg.SmoothingMode = SmoothingMode.AntiAlias;
+                gg.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                gg.Clear(Color.FromArgb(18, 18, 22));
 
-                using var singleBmp = new Bitmap(styleW, styleH, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                using (var sg = Graphics.FromImage(singleBmp))
+                for (int i = 0; i < styleKeys.Length; i++)
                 {
-                    sg.SmoothingMode = SmoothingMode.AntiAlias;
-                    sg.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                    sg.Clear(Color.FromArgb(24, 24, 30));
+                    var (styleKey, label) = styleKeys[i];
+                    int col = i % 2;
+                    int row = i / 2;
+                    int cellX = 20 + col * (styleW + 20);
+                    int cellY = 18 + row * (styleH + 20);
 
-                    var hdrFont = Theme.Font(10.0f, true);
-                    using var hdrBrush = new SolidBrush(Color.FromArgb(215, 215, 225));
-                    sg.DrawString(label, hdrFont, hdrBrush, new PointF(10f, 8f));
-
-                    int toastH = styleKey == "compact" ? TrayToastManager.CompactCardHeight : TrayToastManager.StandardCardHeight;
-                    using var toastForm = new TrayToastForm(
-                        101,
-                        "terminal",
-                        "Checks the current date and time",
-                        "Get-Date · run_command",
-                        "04:45:12",
-                        "done",
-                        310,
-                        null,
-                        styleKey,
-                        TrayToastManager.CardWidth,
-                        toastH,
-                        0,
-                        0,
-                        0);
-                    using var toastBmp = new Bitmap(TrayToastManager.CardWidth, toastH, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                    using (var tg = Graphics.FromImage(toastBmp))
+                    using var singleBmp = new Bitmap(styleW, styleH, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    using (var sg = Graphics.FromImage(singleBmp))
                     {
-                        toastForm.RenderToGraphics(tg);
-                    }
-                    sg.DrawImage(toastBmp, 12, 34 + (TrayToastManager.StandardCardHeight - toastH));
+                        sg.SmoothingMode = SmoothingMode.AntiAlias;
+                        sg.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                        sg.Clear(Color.FromArgb(24, 24, 30));
 
-                    var demoReq = new ApprovalRequestDto
-                    {
-                        Id = "prev-" + styleKey,
-                        Tool = "run_command",
-                        TimeoutSec = 60,
-                        Note = "Checking the current time and time zone in this session",
-                        Summary = new ApprovalSummaryDto
+                        var hdrFont = Theme.Font(10.0f, true);
+                        using var hdrBrush = new SolidBrush(Color.FromArgb(215, 215, 225));
+                        sg.DrawString(label, hdrFont, hdrBrush, new PointF(10f, 8f));
+
+                        int toastH = styleKey == "compact" ? TrayToastManager.CompactCardHeight : TrayToastManager.StandardCardHeight;
+                        using var toastForm = new TrayToastForm(
+                            101,
+                            "terminal",
+                            "Checks the current date and time",
+                            "Get-Date · run_command",
+                            "04:45:12",
+                            "done",
+                            310,
+                            null,
+                            styleKey,
+                            TrayToastManager.CardWidth,
+                            toastH,
+                            0,
+                            0,
+                            0);
+                        using var toastBmp = new Bitmap(TrayToastManager.CardWidth, toastH, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                        using (var tg = Graphics.FromImage(toastBmp))
                         {
-                            Title = "PowerShell command",
-                            Target = "Get-Date -Format 'yyyy-MM-dd HH:mm:ss'",
-                            Detail = "cwd: C:\\Projects\\demo-project · timeout: 30s"
+                            toastForm.RenderToGraphics(tg);
                         }
-                    };
-                    using var aprForm = new ApprovalToastForm(
-                        demoReq,
-                        10,
-                        "tool",
-                        styleKey,
-                        (_, _) => { },
-                        ApprovalToastManager.CardWidth,
-                        ApprovalToastManager.ToolCardHeight,
-                        0,
-                        0,
-                        0,
-                        _ => { });
-                    using var aprBmp = new Bitmap(ApprovalToastManager.CardWidth, ApprovalToastManager.ToolCardHeight, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                    using (var ag = Graphics.FromImage(aprBmp))
-                    {
-                        aprForm.RenderToGraphics(ag);
+                        sg.DrawImage(toastBmp, 12, 34 + (TrayToastManager.StandardCardHeight - toastH));
+
+                        var demoReq = new ApprovalRequestDto
+                        {
+                            Id = "prev-" + styleKey,
+                            Tool = "run_command",
+                            TimeoutSec = 60,
+                            Note = "Checking the current time and time zone in this session",
+                            Summary = new ApprovalSummaryDto
+                            {
+                                Title = "PowerShell command",
+                                Target = "Get-Date -Format 'yyyy-MM-dd HH:mm:ss'",
+                                Detail = "cwd: C:\\Projects\\demo-project · timeout: 30s"
+                            }
+                        };
+                        using var aprForm = new ApprovalToastForm(
+                            demoReq,
+                            10,
+                            "tool",
+                            styleKey,
+                            (_, _) => { },
+                            ApprovalToastManager.CardWidth,
+                            ApprovalToastManager.ToolCardHeight,
+                            0,
+                            0,
+                            0,
+                            _ => { });
+                        using var aprBmp = new Bitmap(ApprovalToastManager.CardWidth, ApprovalToastManager.ToolCardHeight, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                        using (var ag = Graphics.FromImage(aprBmp))
+                        {
+                            aprForm.RenderToGraphics(ag);
+                        }
+                        sg.DrawImage(aprBmp, 22, 34 + TrayToastManager.StandardCardHeight + 20);
                     }
-                    sg.DrawImage(aprBmp, 22, 34 + TrayToastManager.StandardCardHeight + 20);
+
+                    singleBmp.Save(Path.Combine(outDir, $"card-style-{styleKey}-2026-10-24.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    gg.DrawImage(singleBmp, cellX, cellY);
                 }
-
-                singleBmp.Save(Path.Combine(outDir, $"card-style-{styleKey}-2026-10-24.png"), System.Drawing.Imaging.ImageFormat.Png);
-                gg.DrawImage(singleBmp, cellX, cellY);
             }
-        }
-        gridBmp.Save(Path.Combine(outDir, "card-styles-4-2026-10-24.png"), System.Drawing.Imaging.ImageFormat.Png);
+            gridBmp.Save(Path.Combine(outDir, "card-styles-4-2026-10-24.png"), System.Drawing.Imaging.ImageFormat.Png);
 
-        // 3. 3 Tray Menu Modes ("panel", "mini", "classic")
-        if (_lastEvent == null)
-        {
-            _lastEvent = new McpToolEvent(1, DateTime.Now.ToString("o"), "run_command", "Get-Date", "Get-Date", "", "", "done", 320, null);
-        }
-        using (var panelForm = new TrayPopupForm(this, "panel"))
-        {
-            panelForm.RenderToBitmapFile(Path.Combine(outDir, "tray-mode-panel-2026-10-24.png"));
-        }
-        using (var miniForm = new TrayPopupForm(this, "mini"))
-        {
-            miniForm.RenderToBitmapFile(Path.Combine(outDir, "tray-mode-mini-2026-10-24.png"));
-        }
-        using (var classicBmp = new Bitmap(340, 290, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
-        using (var cg = Graphics.FromImage(classicBmp))
-        {
-            cg.SmoothingMode = SmoothingMode.AntiAlias;
-            cg.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            cg.Clear(Color.FromArgb(32, 32, 36));
-            using var bPen = new Pen(Color.FromArgb(70, 255, 255, 255), 1f);
-            cg.DrawRectangle(bPen, 0, 0, 339, 289);
-            var mFont = Theme.Font(9.75f);
-            var bFont = Theme.Font(9.75f, true);
-            using var wBrush = new SolidBrush(Color.FromArgb(240, 240, 245));
-            using var gBrush = new SolidBrush(Color.FromArgb(150, 150, 158));
-            using var sepPen = new Pen(Color.FromArgb(50, 255, 255, 255), 1f);
-
-            string[] items = new[]
+            // 3. 3 Tray Menu Modes ("panel", "mini", "classic")
+            if (_lastEvent == null)
             {
+                _lastEvent = new McpToolEvent(1, DateTime.Now.ToString("o"), "run_command", "Get-Date", "Get-Date", "", "", "done", 320, null);
+            }
+            using (var panelForm = new TrayPopupForm(this, "panel"))
+            {
+                panelForm.RenderToBitmapFile(Path.Combine(outDir, "tray-mode-panel-2026-10-24.png"));
+            }
+            using (var miniForm = new TrayPopupForm(this, "mini"))
+            {
+                miniForm.RenderToBitmapFile(Path.Combine(outDir, "tray-mode-mini-2026-10-24.png"));
+            }
+            using (var classicBmp = new Bitmap(340, 290, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (var cg = Graphics.FromImage(classicBmp))
+            {
+                cg.SmoothingMode = SmoothingMode.AntiAlias;
+                cg.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                cg.Clear(Color.FromArgb(32, 32, 36));
+                using var bPen = new Pen(Color.FromArgb(70, 255, 255, 255), 1f);
+                cg.DrawRectangle(bPen, 0, 0, 339, 289);
+                var mFont = Theme.Font(9.75f);
+                var bFont = Theme.Font(9.75f, true);
+                using var wBrush = new SolidBrush(Color.FromArgb(240, 240, 245));
+                using var gBrush = new SolidBrush(Color.FromArgb(150, 150, 158));
+                using var sepPen = new Pen(Color.FromArgb(50, 255, 255, 255), 1f);
+
+                string[] items = new[]
+                {
                 "Status: Online",
                 "Active grants: 0",
                 "---",
@@ -1580,45 +1644,45 @@ internal sealed partial class TrayContext : ApplicationContext
                 "---",
                 "✖ Exit"
             };
-            float iy = 10f;
-            foreach (var it in items)
-            {
-                if (it == "---")
+                float iy = 10f;
+                foreach (var it in items)
                 {
-                    cg.DrawLine(sepPen, 12f, iy + 4f, 328f, iy + 4f);
-                    iy += 9f;
+                    if (it == "---")
+                    {
+                        cg.DrawLine(sepPen, 12f, iy + 4f, 328f, iy + 4f);
+                        iy += 9f;
+                    }
+                    else
+                    {
+                        var fnt = it.Contains("Settings") ? bFont : mFont;
+                        var br = it.StartsWith("Status") || it.StartsWith("Active") ? gBrush : wBrush;
+                        cg.DrawString(it, fnt, br, new PointF(16f, iy));
+                        iy += 21f;
+                    }
                 }
-                else
+                classicBmp.Save(Path.Combine(outDir, "tray-mode-classic-2026-10-24.png"), System.Drawing.Imaging.ImageFormat.Png);
+                // Screenshot viewer (sample image + sample description).
+                using (var sample = new Bitmap(1440, 810))
                 {
-                    var fnt = it.Contains("Settings") ? bFont : mFont;
-                    var br = it.StartsWith("Status") || it.StartsWith("Active") ? gBrush : wBrush;
-                    cg.DrawString(it, fnt, br, new PointF(16f, iy));
-                    iy += 21f;
+                    using (var sg = Graphics.FromImage(sample))
+                    {
+                        sg.Clear(Color.FromArgb(32, 36, 44));
+                        using var vr1 = new SolidBrush(Color.FromArgb(58, 67, 86));
+                        sg.FillRectangle(vr1, 60, 60, 600, 380);
+                        using var vr2 = new SolidBrush(Color.FromArgb(74, 84, 104));
+                        sg.FillRectangle(vr2, 700, 60, 680, 380);
+                        using var vr3 = new SolidBrush(Color.FromArgb(46, 53, 66));
+                        sg.FillRectangle(vr3, 60, 480, 1320, 220);
+                        using var vtBrush = new SolidBrush(Color.FromArgb(230, 230, 235));
+                        var vtFont = Theme.Font(20f, true); // Shared cached font — never dispose.
+                        sg.DrawString("SAMPLE SCREENSHOT 1440×810", vtFont, vtBrush, new PointF(60f, 720f));
+                    }
+                    using var viewer = new ScreenshotViewerForm(sample, "Sample description: the model asked for this screenshot to check the new viewer layout, zoom controls and the info bar below the image.", DateTime.UtcNow.ToString("o"));
+                    using var vbmp = new Bitmap(viewer.ClientSize.Width, viewer.ClientSize.Height);
+                    viewer.DrawToBitmap(vbmp, new Rectangle(0, 0, vbmp.Width, vbmp.Height));
+                    vbmp.Save(Path.Combine(outDir, "viewer-2026-10-24.png"), System.Drawing.Imaging.ImageFormat.Png);
                 }
             }
-            classicBmp.Save(Path.Combine(outDir, "tray-mode-classic-2026-10-24.png"), System.Drawing.Imaging.ImageFormat.Png);
-            // Screenshot viewer (sample image + sample description).
-            using (var sample = new Bitmap(1440, 810))
-            {
-                using (var sg = Graphics.FromImage(sample))
-                {
-                    sg.Clear(Color.FromArgb(32, 36, 44));
-                    using var vr1 = new SolidBrush(Color.FromArgb(58, 67, 86));
-                    sg.FillRectangle(vr1, 60, 60, 600, 380);
-                    using var vr2 = new SolidBrush(Color.FromArgb(74, 84, 104));
-                    sg.FillRectangle(vr2, 700, 60, 680, 380);
-                    using var vr3 = new SolidBrush(Color.FromArgb(46, 53, 66));
-                    sg.FillRectangle(vr3, 60, 480, 1320, 220);
-                    using var vtBrush = new SolidBrush(Color.FromArgb(230, 230, 235));
-                    var vtFont = Theme.Font(20f, true); // Shared cached font — never dispose.
-                    sg.DrawString("SAMPLE SCREENSHOT 1440×810", vtFont, vtBrush, new PointF(60f, 720f));
-                }
-                using var viewer = new ScreenshotViewerForm(sample, "Sample description: the model asked for this screenshot to check the new viewer layout, zoom controls and the info bar below the image.", DateTime.UtcNow.ToString("o"));
-                using var vbmp = new Bitmap(viewer.ClientSize.Width, viewer.ClientSize.Height);
-                viewer.DrawToBitmap(vbmp, new Rectangle(0, 0, vbmp.Width, vbmp.Height));
-                vbmp.Save(Path.Combine(outDir, "viewer-2026-10-24.png"), System.Drawing.Imaging.ImageFormat.Png);
-            }
-        }
         }
         finally
         {
@@ -1732,6 +1796,7 @@ internal sealed partial class TrayContext : ApplicationContext
     public bool GetAutostartFromUi() => GetAutostart();
     public void SetAutostartFromUi(bool on) { _autostartItem.Checked = on; SetAutostart(on); }
     public void SetNotificationsEnabledFromUi(bool on) { _notifyItem.Checked = on; _cfg.NotificationsEnabled = on; SaveConfig(); }
+
     public void RestartTunnelFromUi()
     {
         if (UniversalRuntime) { if (McpEnabled && CanRestartConnection) { _activeConnectionProcess?.Dispose(); _activeConnectionProcess = null; StartUniversalConnection(); } return; }
@@ -1746,6 +1811,7 @@ internal sealed partial class TrayContext : ApplicationContext
     // ------------------------------------------------------------ autostart
 
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
     private bool GetAutostart()
     {
         try
@@ -2125,6 +2191,7 @@ internal sealed partial class TrayContext : ApplicationContext
                         ? (cRt.GetString() ?? "")
                         : "";
                 }
+                if (doc.RootElement.TryGetProperty("collab", out var coEl) && coEl.ValueKind == JsonValueKind.Object) CollabOnStatus(coEl);
                 if (doc.RootElement.TryGetProperty("swarm", out var swEl) && swEl.ValueKind == JsonValueKind.Object)
                 {
                     SwarmActive = swEl.TryGetProperty("active", out var sa) && sa.ValueKind == JsonValueKind.True;
@@ -2434,13 +2501,12 @@ internal sealed partial class TrayContext : ApplicationContext
         catch { /* ignore */ }
     }
 
-    private static Icon MakeIcon(Color fillColor, Color borderColor) => Theme.MakeTrayIcon(fillColor);
-
     private void ExitTray()
     {
         _poll.Stop();
         _blinkTimer.Stop();
         try { _updateTimer.Stop(); _updateTimer.Dispose(); } catch { }
+        try { _tokenCleanupTimer.Stop(); _tokenCleanupTimer.Dispose(); } catch { }
         StopUsageStats();
         _controlServer?.Dispose();
         ApprovalToastManager.DismissAll("user");
@@ -2822,14 +2888,17 @@ internal static class TrayToastManager
         if (eventId <= 0) return;
         foreach (var toast in Active.ToArray()) toast.UpdateEventStatus(eventId, status, durationMs);
     }
+
     public static void CollapseOtherDetails(TrayToastForm expanded)
     { foreach (var t in Active.ToArray()) if (t != expanded) t.CollapseDetails(); }
+
     public static void UpdateAllCardsStyle(string style)
     {
         _currentStyle = string.IsNullOrWhiteSpace(style) ? "glass" : style;
         foreach (var t in Active.ToArray()) t.SetCardStyle(_currentStyle);
         Reflow();
     }
+
     public static void DismissAll()
     {
         foreach (var t in Active.ToArray()) { try { t.Close(); t.Dispose(); } catch { } }
@@ -2837,6 +2906,7 @@ internal static class TrayToastManager
     }
 
     public static void Reflow() => ReflowIn((Screen.PrimaryScreen ?? Screen.AllScreens[0]).WorkingArea, ApprovalToastManager.GetReservedBottomHeight());
+
     internal static void ReflowIn(Rectangle wa, int reservedBottom)
     {
         if (_reflowing) return;
@@ -2868,43 +2938,13 @@ internal static class TrayToastManager
 
 internal sealed class TrayToastForm : Form
 {
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-
-    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
-    private static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref Point pptDst, ref Size psize, IntPtr hdcSrc, ref Point pptSrc, uint crKey, [In] ref BLENDFUNCTION pblend, uint dwFlags);
-
-    [DllImport("gdi32.dll", ExactSpelling = true, SetLastError = true)]
-    private static extern IntPtr CreateCompatibleDC(IntPtr hDC);
-
-    [DllImport("gdi32.dll", ExactSpelling = true, SetLastError = true)]
-    private static extern bool DeleteDC(IntPtr hdc);
-
-    [DllImport("gdi32.dll", ExactSpelling = true)]
-    private static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObject);
-
-    [DllImport("gdi32.dll", ExactSpelling = true, SetLastError = true)]
-    private static extern bool DeleteObject(IntPtr hObject);
-
-    [StructLayout(LayoutKind.Sequential, Pack = 1)]
-    private struct BLENDFUNCTION
-    {
-        public byte BlendOp;
-        public byte BlendFlags;
-        public byte SourceConstantAlpha;
-        public byte AlphaFormat;
-    }
-
     private static readonly IntPtr HWND_TOPMOST = new(-1);
     private const uint SWP_NOACTIVATE = 0x0010;
     private const uint SWP_SHOWWINDOW = 0x0040;
-    private const uint ULW_ALPHA = 0x00000002;
-    private const byte AC_SRC_OVER = 0x00;
-    private const byte AC_SRC_ALPHA = 0x01;
-
 
     private sealed record ToastItem(long Id, string Kind, string Headline, string Meta, string Time,
         string Status, int? Duration, long? Started, McpToolEvent? Event, DateTimeOffset SeenAt);
+
     private readonly List<ToastItem> _items = new();
     private readonly string _stackKind, _stackHeadline;
     private readonly int _collapsedWidth;
@@ -2944,6 +2984,7 @@ internal sealed class TrayToastForm : Form
     public bool IsExpanded => _detailsExpanded;
     public int StackCount => _items.Count;
     internal bool IsLayoutHidden => !_layoutVisible;
+
     internal string AggregateStatus => _items.Any(i => i.Status == "running") ? "running"
         : _items.Any(i => i.Status == "pending") ? "pending"
         : _items.Any(i => i.Status is "error" or "failed") ? "error"
@@ -2951,7 +2992,9 @@ internal sealed class TrayToastForm : Form
         : _items.Any(i => i.Status == "denied") ? "denied"
         : _items.Any(i => i.Status == "cancelled") ? "cancelled"
         : _items.All(i => i.Status == "done") ? "done" : Newest.Status;
+
     protected override bool ShowWithoutActivation => true;
+
     protected override CreateParams CreateParams
     {
         get
@@ -2978,6 +3021,7 @@ internal sealed class TrayToastForm : Form
         ResizeForDetails(); Location = new Point(_rightEdge - Width, startY);
         _animTimer.Tick += (_, _) => OnAnimTick();
     }
+
     private static ToastItem MakeItem(long id, string kind, string headline, string meta, string time,
         string status, int? duration, long? started, McpToolEvent? ev)
     {
@@ -2985,18 +3029,22 @@ internal sealed class TrayToastForm : Form
         if (ev != null && DateTimeOffset.TryParse(ev.Ts, out var parsed)) seen = parsed;
         return new ToastItem(id, kind, headline ?? "", meta ?? "", time ?? "", status ?? "unknown", duration, started, ev, seen);
     }
+
     public void ShowToast()
     {
         _hasBeenShown = true; _motion.Step(); _motion.SetActive(true);
-        if (_layoutVisible) { Show(); RenderLayered(); SetWindowPos(Handle, HWND_TOPMOST, Left, Top, Width, Height, SWP_NOACTIVATE | SWP_SHOWWINDOW); }
+        if (_layoutVisible) { Show(); RenderLayered(); LayeredWindow.SetWindowPos(Handle, HWND_TOPMOST, Left, Top, Width, Height, SWP_NOACTIVATE | SWP_SHOWWINDOW); }
         _animTimer.Start();
     }
+
     internal void PlaceAt(int rightEdge, int y)
     {
         _rightEdge = rightEdge; _targetY = y;
         _currentY = y; Location = new Point(rightEdge - Width, y);
     }
+
     public void SetTargetY(int y) { _targetY = y; }
+
     internal void SetLayoutVisible(bool visible)
     {
         if (_layoutVisible == visible) return;
@@ -3004,44 +3052,59 @@ internal sealed class TrayToastForm : Form
         if (!visible) Hide();
         else if (_hasBeenShown && !_fadingOut && !IsDisposed) { Show(); RenderLayered(); }
     }
+
     internal void FitToWorkArea(Rectangle wa, int availableHeight)
     {
         _widthLimit = Math.Max(180, wa.Width - 28);
         _heightLimit = Math.Max(0, availableHeight);
         ResizeForDetails();
     }
+
     protected override void OnHandleCreated(EventArgs e)
     { base.OnHandleCreated(e); ResizeForDetails(); TrayToastManager.Reflow(); }
+
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     { base.OnDpiChanged(e); ResizeForDetails(); TrayToastManager.Reflow(); RenderLayered(); }
+
     protected override void OnFormClosed(FormClosedEventArgs e)
     { _animTimer.Stop(); base.OnFormClosed(e); }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing) { _animTimer.Stop(); _animTimer.Dispose(); _motion.Dispose(); _animationSurface?.Dispose(); _toolTip.Dispose(); }
         base.Dispose(disposing);
     }
+
     public void SetCardStyle(string style)
     {
         _cardStyle = string.IsNullOrWhiteSpace(style) ? "glass" : style;
         _cachedLayout = null; _animationSurfaceKey = ""; ResizeForDetails(); TrayToastManager.Reflow(); RenderLayered();
     }
+
     public void BeginFadeOut() { _fadingOut = true; if (!_animTimer.Enabled) _animTimer.Start(); }
     public bool ContainsEvent(long eventId) => _items.Any(i => i.Id == eventId);
     public void UpdateCompletion(string status, int? durationMs) => UpdateEventStatus(EventId, status, durationMs);
+
     public void UpdateEventStatus(long id, string status, int? durationMs)
     {
         int index = _items.FindIndex(i => i.Id == id);
         if (index < 0) return;
         var old = _items[index];
         if (old.Status == status && old.Duration == durationMs) return;
-        _items[index] = old with { Status = status, Duration = durationMs, Event = old.Event is null ? null : old.Event with { Status = status, DurationMs = durationMs } };
+        _items[index] = old with
+        {
+            Status = status,
+            Duration = durationMs,
+            Event = old.Event is null ? null : old.Event with { Status = status, DurationMs = durationMs }
+        };
         _elapsedMs = Math.Min(_elapsedMs, LifetimeMs - 2500); _animationSurfaceKey = "";
         AccessibleName = TitleFor(Newest, AggregateStatus);
         RenderLayered(); // Repaint the layered HWND now, even without hover or movement.
     }
+
     public bool MatchesStack(string iconKind, string headline) => !_detailsExpanded && !_fadingOut && _items.Count < 50
         && _stackKind == iconKind && _stackHeadline == headline;
+
     public void BumpStack(string timeStr, string status, int? durationMs, long eventId,
         McpToolEvent? toolEvent = null, long? startedAtMs = null, string? metaPrefix = null)
     {
@@ -3053,6 +3116,7 @@ internal sealed class TrayToastForm : Form
         _selectedIndex = _items.Count - 1; _cachedLayout = null; _animationSurfaceKey = ""; _elapsedMs = 0; _pulse = 1;
         ResizeForDetails(); TrayToastManager.Reflow(); RenderLayered();
     }
+
     public void ToggleDetails()
     {
         if (_fadingOut) return;
@@ -3060,12 +3124,14 @@ internal sealed class TrayToastForm : Form
         if (_detailsExpanded) { _selectedIndex = _items.Count - 1; TrayToastManager.CollapseOtherDetails(this); }
         _cachedLayout = null; _animationSurfaceKey = ""; ResizeForDetails(); TrayToastManager.Reflow(); RenderLayered();
     }
+
     public void CollapseDetails()
     {
         if (!_detailsExpanded) return;
         _detailsExpanded = false; _detailScrollY = 0; _elapsedMs = 0;
         ResizeForDetails(); RenderLayered();
     }
+
     internal void SelectStackItem(int index)
     {
         if (!_detailsExpanded || index < 0 || index >= StackCount) return;
@@ -3077,14 +3143,17 @@ internal sealed class TrayToastForm : Form
         : !string.IsNullOrWhiteSpace(Selected.Event.Cmd) ? Selected.Event.Cmd
         : !string.IsNullOrWhiteSpace(Selected.Event.Path) ? Selected.Event.Path + (string.IsNullOrWhiteSpace(Selected.Event.Query) ? "" : "\n" + Selected.Event.Query)
         : !string.IsNullOrWhiteSpace(Selected.Event.Query) ? Selected.Event.Query : Selected.Event.Detail;
+
     private string DetailLabel => Selected.Event is null ? I18n.T("Details", "Подробности")
         : !string.IsNullOrWhiteSpace(Selected.Event.Cmd) ? I18n.T("Command", "Команда")
         : !string.IsNullOrWhiteSpace(Selected.Event.Path) ? I18n.T("Path / request", "Путь / запрос") : I18n.T("Request", "Запрос");
+
     private bool DetailMayBeTruncated => Selected.Event is { } ev && (ev.Cmd.Length >= 240 || ev.Path.Length >= 240 || ev.Query.Length >= 120);
     private static string TruncationHint => I18n.T("The server may have shortened this text. Full information is available in the journal.", "Сервер мог сократить этот текст. Полная информация доступна в журнале.");
     private static Font Ui(float px, bool strong = false) => PanelTypography.Get(px, strong);
     private static Font Mono => Theme.FontMono(9.375f);
     private sealed record DetailLayout(string[] Head, string[] Code, string[] Hint, float HeadHeight, float CodeY, float CodeHeight, float Height);
+
     private DetailLayout GetDetailLayout(Graphics g, float width)
     {
         string key = _selectedIndex + "|" + width.ToString(CultureInfo.InvariantCulture) + "|" + I18n.CurrentLanguage;
@@ -3097,6 +3166,7 @@ internal sealed class TrayToastForm : Form
         _layoutKey = key;
         return _cachedLayout = new DetailLayout(head, code, hint, hh, cy, ch, cy + ch + (hint.Length > 0 ? 12 + hint.Length * 18 : 0));
     }
+
     private static string[] Wrap(Graphics g, string? text, Font font, float width)
     {
         var output = new List<string>(); width = Math.Max(40, width);
@@ -3135,6 +3205,7 @@ internal sealed class TrayToastForm : Form
     private RectangleF PrevRect => new(CardRect.X + 16, CardRect.Bottom - 48, 28, 32);
     private RectangleF NextRect => new(CardRect.X + 82, CardRect.Bottom - 48, 28, 32);
     private RectangleF DetailViewport => new(CardRect.X + 20, CardRect.Y + 88, CardRect.Width - 40, Math.Max(1, CardRect.Height - 168));
+
     private void ResizeForDetails()
     {
         float scale = ScaleFactor;
@@ -3172,8 +3243,10 @@ internal sealed class TrayToastForm : Form
         else if (_detailsExpanded && CopyRect.Contains(_mouse)) tip = I18n.T("Copy the selected action and its details", "Скопировать выбранное действие и его подробности");
         _toolTip.SetToolTip(this, tip); RenderLayered();
     }
+
     protected override void OnMouseLeave(EventArgs e)
     { base.OnMouseLeave(e); _mouse = new(-1, -1); _toolTip.SetToolTip(this, null); RenderLayered(); }
+
     protected override void OnMouseClick(MouseEventArgs e)
     {
         base.OnMouseClick(e); if (e.Button != MouseButtons.Left) return;
@@ -3194,11 +3267,13 @@ internal sealed class TrayToastForm : Form
         { _detailScrollY = (int)(_detailMaxScroll * Math.Clamp((p.Y - v.Y) / v.Height, 0, 1)); RenderLayered(); }
         // Clicking content does not accidentally collapse it or lose the selected member.
     }
+
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         base.OnMouseWheel(e); if (!_detailsExpanded) return;
         _detailScrollY = Math.Clamp(_detailScrollY - Math.Sign(e.Delta) * 44, 0, _detailMaxScroll); RenderLayered();
     }
+
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == Keys.Escape) { if (_detailsExpanded) ToggleDetails(); else BeginFadeOut(); return true; }
@@ -3239,6 +3314,7 @@ internal sealed class TrayToastForm : Form
         double pulse = _pulse; _pulse = 0;
         try { DrawCardContent(g); } finally { _pulse = pulse; }
     }
+
     private void RenderLayered()
     {
         if (IsDisposed || !IsHandleCreated || !_layoutVisible) return;
@@ -3249,32 +3325,7 @@ internal sealed class TrayToastForm : Form
             DrawCardContent(g);
         }
 
-        IntPtr screenDc = IntPtr.Zero;
-        IntPtr memDc = CreateCompatibleDC(IntPtr.Zero);
-        IntPtr hBitmap = IntPtr.Zero;
-        IntPtr oldBitmap = IntPtr.Zero;
-        try
-        {
-            hBitmap = bmp.GetHbitmap(Color.FromArgb(0));
-            oldBitmap = SelectObject(memDc, hBitmap);
-            var size = new Size(Width, Height);
-            var pointSrc = new Point(0, 0);
-            var topPos = new Point(Left, Top);
-            var blend = new BLENDFUNCTION
-            {
-                BlendOp = AC_SRC_OVER,
-                BlendFlags = 0,
-                SourceConstantAlpha = (byte)Math.Clamp((int)(_alpha * 255), 0, 255),
-                AlphaFormat = AC_SRC_ALPHA,
-            };
-            if (UpdateLayeredWindow(Handle, screenDc, ref topPos, ref size, memDc, ref pointSrc, 0, ref blend, ULW_ALPHA)) { LayeredFrameVersion++; FramePresented?.Invoke(_motion.Seconds); }
-        }
-        finally
-        {
-            if (oldBitmap != IntPtr.Zero) SelectObject(memDc, oldBitmap);
-            if (hBitmap != IntPtr.Zero) DeleteObject(hBitmap);
-            if (memDc != IntPtr.Zero) DeleteDC(memDc);
-        }
+        if (LayeredWindow.Present(this, bmp, (byte)Math.Clamp((int)(_alpha * 255), 0, 255))) { LayeredFrameVersion++; FramePresented?.Invoke(_motion.Seconds); }
     }
 
 
@@ -3300,56 +3351,66 @@ internal sealed class TrayToastForm : Form
             UiAnimationClock.DrawMarquee(output, new RectangleF(r.X + 18, r.Bottom - 5, r.Width - 36, 2), StatusColor(AggregateStatus), _motion.Seconds);
             output.Restore(st); return;
         }
-        using var canvas = CreateCanvas(); using(var g = Graphics.FromImage(canvas)) PaintLogicalCard(g);
+        using var canvas = CreateCanvas(); using (var g = Graphics.FromImage(canvas)) PaintLogicalCard(g);
         output.DrawImage(canvas, new Rectangle(0, 0, Width, Height), new Rectangle(0, 0, canvas.Width, canvas.Height), GraphicsUnit.Pixel);
     }
+
     private Bitmap CreateCanvas()
     {
         var b = new Bitmap(Math.Max(1, (int)Math.Ceiling(LogicalWidth)), Math.Max(1, (int)Math.Ceiling(LogicalHeight)), System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         b.SetResolution(96, 96); return b;
     }
+
     private void PaintLogicalCard(Graphics g)
     {
-            Theme.PrepareGraphics(g, layered: true); g.Clear(Color.Transparent);
-            var r = CardRect;
-            if (!_detailsExpanded)
-                for (int i = Math.Min(2, StackCount - 1); i >= 1; i--)
-                {
-                    var back = new RectangleF(r.X + i * 14, r.Bottom - 26, r.Width - i * 28, 26 + i * 9);
-                    Theme.DrawShadow(g, back, 16, 6, 60, 3);
-                    Theme.FillRound(g, back, 16, Light ? Color.FromArgb(220 - i * 18, 234, 237, 244) : Color.FromArgb(225 - i * 24, 24, 28, 36));
-                    Theme.StrokeRound(g, back, 16, Light ? Color.FromArgb(24, 0, 0, 0) : Theme.Border);
-                }
-            Theme.DrawShadow(g, r, 16, 7, Light ? 50 : 95, 3);
-            if (Neon) Theme.DrawGlow(g, r, 16, Theme.WithAlpha(Theme.Accent, 65), 5, 0);
-            Theme.FillRoundGradient(g, r, 16, Light ? Color.White : Theme.BgGradTop, Light ? Color.FromArgb(245, 247, 251) : Theme.BgGradBottom);
-            string status = _detailsExpanded ? Selected.Status : AggregateStatus;
-            Color semantic = StatusColor(status);
-            var clipState = g.Save();
-            using (var clip = Theme.RoundRect(r, 16)) g.SetClip(clip);
-            using (var brush = new SolidBrush(semantic)) g.FillRectangle(brush, r.X, r.Y, 3, _detailsExpanded ? 72 : r.Height);
-            if (_detailsExpanded) DrawExpanded(g, r); else DrawCollapsed(g, r, status);
-            g.Restore(clipState);
-            Theme.StrokeRound(g, r, 16, Neon ? Theme.WithAlpha(Theme.Accent, 145) : Light ? Color.FromArgb(28, 22, 30, 48) : Theme.BorderStrong);
-            if (_pulse > 0 && !_detailsExpanded) Theme.StrokeRound(g, r, 16, Theme.WithAlpha(Theme.Accent, (int)(_pulse * 105)), 1.3f);
+        Theme.PrepareGraphics(g, layered: true); g.Clear(Color.Transparent);
+        var r = CardRect;
+        if (!_detailsExpanded)
+            for (int i = Math.Min(2, StackCount - 1); i >= 1; i--)
+            {
+                var back = new RectangleF(r.X + i * 14, r.Bottom - 26, r.Width - i * 28, 26 + i * 9);
+                Theme.DrawShadow(g, back, 16, 6, 60, 3);
+                Theme.FillRound(g, back, 16, Light ? Color.FromArgb(220 - i * 18, 234, 237, 244) : Color.FromArgb(225 - i * 24, 24, 28, 36));
+                Theme.StrokeRound(g, back, 16, Light ? Color.FromArgb(24, 0, 0, 0) : Theme.Border);
+            }
+        Theme.DrawShadow(g, r, 16, 7, Light ? 50 : 95, 3);
+        if (Neon) Theme.DrawGlow(g, r, 16, Theme.WithAlpha(Theme.Accent, 65), 5, 0);
+        Theme.FillRoundGradient(g, r, 16, Light ? Color.White : Theme.BgGradTop, Light ? Color.FromArgb(245, 247, 251) : Theme.BgGradBottom);
+        string status = _detailsExpanded ? Selected.Status : AggregateStatus;
+        Color semantic = StatusColor(status);
+        var clipState = g.Save();
+        using (var clip = Theme.RoundRect(r, 16)) g.SetClip(clip);
+        using (var brush = new SolidBrush(semantic)) g.FillRectangle(brush, r.X, r.Y, 3, _detailsExpanded ? 72 : r.Height);
+        if (_detailsExpanded) DrawExpanded(g, r); else DrawCollapsed(g, r, status);
+        g.Restore(clipState);
+        Theme.StrokeRound(g, r, 16, Neon ? Theme.WithAlpha(Theme.Accent, 145) : Light ? Color.FromArgb(28, 22, 30, 48) : Theme.BorderStrong);
+        if (_pulse > 0 && !_detailsExpanded) Theme.StrokeRound(g, r, 16, Theme.WithAlpha(Theme.Accent, (int)(_pulse * 105)), 1.3f);
     }
+
     private Color Primary => Light ? Color.FromArgb(35, 41, 53) : Theme.TextPrimary;
     private Color Secondary => Light ? Color.FromArgb(92, 102, 120) : Theme.TextSecondary;
     private Color Tertiary => Light ? Color.FromArgb(108, 118, 136) : Theme.TextTertiary;
     private Color LineColor => Light ? Color.FromArgb(22, 25, 34, 49) : Theme.Divider;
     private static bool IsRunning(string status) => status is "running" or "pending";
     private static bool IsFailure(string status) => status is "error" or "failed" or "timeout" or "denied" or "cancelled";
+
     private Color StatusColor(string status) => status == "done" ? (Light ? Color.FromArgb(17, 132, 78) : Theme.Success)
         : IsRunning(status) ? (Light ? Color.FromArgb(69, 83, 210) : Theme.AccentHover)
         : status is "timeout" or "denied" or "cancelled" ? (Light ? Color.FromArgb(157, 100, 10) : Theme.Warning)
         : IsFailure(status) ? (Light ? Color.FromArgb(197, 58, 69) : Theme.Danger) : (Light ? Color.FromArgb(45, 112, 179) : Theme.Info);
+
     private static string StatusText(string status) => status switch
     {
-        "done" => I18n.T("Completed", "Завершено"), "running" => I18n.T("Running", "Выполняется"),
-        "pending" => I18n.T("Pending", "Ожидание"), "error" or "failed" => I18n.T("Failed", "Ошибка"),
-        "timeout" => I18n.T("Timed out", "Таймаут"), "denied" => I18n.T("Denied", "Отклонено"),
-        "cancelled" => I18n.T("Cancelled", "Отменено"), _ => I18n.T("Status unknown", "Статус неизвестен"),
+        "done" => I18n.T("Completed", "Завершено"),
+        "running" => I18n.T("Running", "Выполняется"),
+        "pending" => I18n.T("Pending", "Ожидание"),
+        "error" or "failed" => I18n.T("Failed", "Ошибка"),
+        "timeout" => I18n.T("Timed out", "Таймаут"),
+        "denied" => I18n.T("Denied", "Отклонено"),
+        "cancelled" => I18n.T("Cancelled", "Отменено"),
+        _ => I18n.T("Status unknown", "Статус неизвестен"),
     };
+
     private static string TitleFor(ToastItem item, string status)
     {
         if (item.Event is null && item.Id == 0 && !string.IsNullOrWhiteSpace(item.Meta)) return item.Meta;
@@ -3370,6 +3431,7 @@ internal sealed class TrayToastForm : Form
             _ => running ? I18n.T("Action in progress", "Выполняется действие") : failed ? I18n.T("Action failed", "Ошибка действия") : status == "done" ? I18n.T("Action completed", "Действие выполнено") : I18n.T("Action status", "Статус действия"),
         };
     }
+
     private static string Age(ToastItem item)
     {
         var age = DateTimeOffset.Now - item.SeenAt;
@@ -3378,6 +3440,7 @@ internal sealed class TrayToastForm : Form
         if (age.TotalHours < 24) return I18n.Format("{0} h ago", "{0} ч назад", (int)age.TotalHours);
         return item.SeenAt.ToLocalTime().ToString("dd.MM HH:mm");
     }
+
     private void DrawStateTile(Graphics g, RectangleF r, string status)
     {
         Color c = StatusColor(status);
@@ -3399,11 +3462,13 @@ internal sealed class TrayToastForm : Form
             else Theme.DrawIcon(g, IsFailure(status) ? IconKind.Warning : IconKind.Info, RectangleF.Inflate(r, -r.Width * .24f, -r.Height * .24f), c, 2);
         }
     }
+
     private void IconButton(Graphics g, RectangleF r, IconKind icon, bool enabled = true)
     {
         if (enabled && r.Contains(_mouse)) Theme.FillRound(g, r, 8, Light ? Color.FromArgb(16, 40, 51, 76) : Theme.SurfaceHover);
         Theme.DrawIcon(g, icon, new RectangleF(r.X + (r.Width - 16) / 2, r.Y + (r.Height - 16) / 2, 16, 16), enabled ? Secondary : Theme.WithAlpha(Secondary, 85));
     }
+
     private float Badge(Graphics g, float x, float y)
     {
         string label = "×" + StackCount; float w = Theme.MeasureText(g, label, Ui(12, true)).Width + 18;
@@ -3413,6 +3478,7 @@ internal sealed class TrayToastForm : Form
         Theme.DrawText(g, label, Ui(12, true), Light ? Theme.AccentPressed : Theme.AccentText, r, StringAlignment.Center);
         return w;
     }
+
     private void DrawCollapsed(Graphics g, RectangleF r, string status)
     {
         float tileSize = Compact ? 30 : 40, tx = r.X + (Compact ? 54 : 72), top = r.Y + (Compact ? 8 : 14);
@@ -3442,15 +3508,18 @@ internal sealed class TrayToastForm : Form
         if (IsRunning(status) && !_suppressLiveParts) UiAnimationClock.DrawMarquee(g, new RectangleF(r.X + 18, r.Bottom - 5, r.Width - 36, 2), StatusColor(status), _motion.Seconds);
         IconButton(g, ExpandRect, IconKind.ChevronDown);
     }
+
     internal string TechnicalLine
     {
-        get {
+        get
+        {
             var ev = Newest.Event;
             string tool = ev?.Tool ?? Newest.Meta;
             string target = ev is null ? "" : !string.IsNullOrWhiteSpace(ev.Cmd) ? ev.Cmd : !string.IsNullOrWhiteSpace(ev.Path) ? ev.Path : ev.Detail;
             return tool + (string.IsNullOrWhiteSpace(target) ? "" : " · " + target.Replace("\r", " ").Replace("\n", " "));
         }
     }
+
     private void DrawSummary(Graphics g, string summary, RectangleF r)
     {
         // Inline filename treatment from 05a. Use it only when the text really ends
@@ -3470,6 +3539,7 @@ internal sealed class TrayToastForm : Form
         }
         Theme.DrawText(g, summary, Ui(13), Secondary, r);
     }
+
     private void DrawExpanded(Graphics g, RectangleF r)
     {
         string status = Selected.Status;
@@ -3528,6 +3598,7 @@ internal sealed class TrayToastForm : Form
         DetailButton(g, CopyRect, _copyFeedback.Length > 0 ? _copyFeedback : I18n.T("Copy text", "Копировать текст"), _copyFeedback.Length > 0 ? IconKind.Check : IconKind.Copy, CopyRect.Width < 80);
         DetailButton(g, CollapseRect, I18n.T("Collapse", "Свернуть"), IconKind.ChevronUp, CollapseRect.Width < 80);
     }
+
     private void DetailButton(Graphics g, RectangleF r, string text, IconKind icon, bool iconOnly = false)
     {
         bool hover = r.Contains(_mouse);
@@ -3538,6 +3609,7 @@ internal sealed class TrayToastForm : Form
         Theme.DrawIcon(g, icon, new RectangleF(x, r.Y + 8, 16, 16), Primary);
         Theme.DrawText(g, text, Ui(12.5f, true), Primary, new RectangleF(x + 24, r.Y, Math.Max(1, r.Right - x - 30), 32));
     }
+
     public static string FormatRealDuration(int? durationMs, long? startedAtMs, string status)
     {
         long? msToFormat = null;

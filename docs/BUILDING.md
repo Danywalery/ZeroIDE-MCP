@@ -32,7 +32,8 @@ The Node.js suites copy the server to a temporary folder and use free ports, a f
 | Command | Checks | Covers |
 |---|---|---|
 | `node tests/connections-runtime/server-proof.mjs` | 26 | server side of connection checks: minimal health, verifier versus real client |
-| `node tests/security-v04.mjs` | 68 | authentication fails closed, no tokens in URLs, rate and size limits, error format |
+| `node tests/collab-v07.mjs` | see output | isolated collaboration tables: joint and split flows, past tables, task revisions, attachments and reopening |
+| `node tests/security-v04.mjs` | 70 | authentication fails closed, no tokens in URLs, rate and size limits, error format |
 | `node tests/isolated-v04.mjs` | 61 | folder confinement, token scopes, limits and expiry, rotation and revocation, client registration policy, OAuth flow |
 | `node tests/guardian-v05.mjs` | 102 | self-protection, risk ratings and approvals, change history and undo, `file_ops`, `system_info`, `read_image`, `edit_file` batches, what the server tells agents about looking at web pages |
 | `node tests/web-check.mjs` | 94 | the page-check helper, run against the Edge or Chrome installed on the machine: its report and exit codes, clicks, typing and keys, lists, waiting, screenshots (decoded pixel by pixel), phone sizes, `--serve`, the timeout, and that no browser or profile is left behind. Without a browser the browser checks are skipped; `WEB_CHECK_REQUIRE_BROWSER=1` (CI sets it) makes that a failure |
@@ -42,7 +43,7 @@ The Node.js suites copy the server to a temporary folder and use free ports, a f
 | `.\tests\setup-smoke.ps1` | 22 | the setup file: the real setup program with a stand-in package behind it; the checksum, `/extract`, unpacking next to the installation folder, cleaning up afterwards, a second start |
 | `.\tests\onboarding-helpers.ps1` | 57 | onboarding helper scripts against a temporary MCP server |
 | `dotnet run --project tests/connections-runtime/RuntimeTests.csproj -c Release -- output/renders` | 80 | tray connection runtime; renders UI states to `output/renders` |
-| `dotnet run --project tests/tray-ui/TrayUiTests.csproj -c Release -- output/tray-ui` | 252 | tray palette and logo, message banner with **Open**, risk and diff approval cards, Settings → Changes and undo, updater flow and the update pill in the panel header, anonymous usage statistics (rules, the request on the wire, notice, switch, wizard checkbox), the app's side of the setup file (a package kept for an agent, leftovers removed a day later), the «Support the project» card and the checksums of its addresses; renders to `output/tray-ui` |
+| `dotnet run --project tests/tray-ui/TrayUiTests.csproj -c Release -- output/tray-ui` | see output | tray palette and logo, scrollable chat and drafts, collaboration and agent modes, approval cards and undo, updater, usage statistics, setup and support; renders to `output/tray-ui` |
 
 CI (`.github/workflows/ci.yml`) runs all of them on every push and pull request.
 
@@ -58,7 +59,7 @@ The server looks for the helper next to itself. When it is there, agents are tol
 
 ## Releases
 
-Pushing a tag that starts with `v` runs `.github/workflows/release.yml`. It builds the tray, installs the server dependencies, reruns the tests, stages the package, builds the setup file and publishes `ZeroIDE-MCP-Setup.exe` and `zeroide-mcp.zip`, each with its `.sha256`, as a GitHub release. Tags with a hyphen, such as `v0.3.0-rc.1`, become pre-releases. Running the workflow manually creates a `dev-<run number>` release. The release text comes from `docs/RELEASE_NOTES.md`; update it and `CHANGELOG.md` before tagging.
+Pushing a tag that starts with `v` runs `.github/workflows/release.yml`. It builds the tray, installs the server dependencies, reruns the tests, stages the package, builds the setup file and publishes `ZeroIDE-MCP-Setup.exe` and `zeroide-mcp.zip`, each with its `.sha256`, as a GitHub release. Before publishing it signs a build provenance attestation for both files (`actions/attest`), which anyone checks with `gh attestation verify <file> --repo Danywalery/ZeroIDE-MCP`; private repositories skip that step. Tags with a hyphen, such as `v0.3.0-rc.1`, become pre-releases. Running the workflow manually creates a `dev-<run number>` release. The release text comes from `docs/RELEASE_NOTES.md`; update it and `CHANGELOG.md` before tagging.
 
 The package contains `AGENT_INSTALL.md`, `agent-manifest.json`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `installer/`, `tools/`, `docs/AGENT_CONNECTIONS.md`, `docs/RELEASE_NOTES.md`, `docs/USAGE_STATS.md`, `server/` (server, token CLI and dependencies) and `tray/build/ZeroIDE-MCP.exe`. Machine-local state (`config.env`, `tokens.json`, `oauth.json`, tunnel keys) is never packaged; the workflow checks this.
 

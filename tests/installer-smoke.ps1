@@ -57,7 +57,7 @@ try {
     New-Item -ItemType Directory -Force (Join-Path $package 'installer'), (Join-Path $package 'tools'), (Join-Path $package 'docs'), (Join-Path $package 'server\node_modules\@modelcontextprotocol\sdk') | Out-Null
     [IO.File]::Copy($installer, (Join-Path $package 'installer\install.ps1'))
     foreach ($script in [IO.Directory]::GetFiles((Join-Path $root 'tools'), '*.ps1')) { [IO.File]::Copy($script, (Join-Path $package ('tools\' + [IO.Path]::GetFileName($script)))) }
-    foreach ($rel in @('docs\AGENT_CONNECTIONS.md', 'AGENT_INSTALL.md', 'agent-manifest.json', 'server\server.mjs')) { [IO.File]::Copy((Join-Path $root $rel), (Join-Path $package $rel)) }
+    foreach ($rel in @('docs\AGENT_CONNECTIONS.md', 'AGENT_INSTALL.md', 'agent-manifest.json', 'server\server.mjs', 'server\risk-rules.json')) { [IO.File]::Copy((Join-Path $root $rel), (Join-Path $package $rel)) }
     [IO.File]::WriteAllText((Join-Path $package 'ZeroIDE-MCP.exe'), 'placeholder, never started')
     [IO.File]::WriteAllText((Join-Path $package 'server\node_modules\@modelcontextprotocol\sdk\package.json'), '{}')
     $packageInstaller = Join-Path $package 'installer\install.ps1'

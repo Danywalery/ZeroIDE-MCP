@@ -25,22 +25,31 @@ internal static class ConnectionVerifier
         string expected = ReadProof(await SendBounded(client, local, ct));
         using var remote = new HttpRequestMessage(HttpMethod.Get, profile.Endpoint + "?zeroide-route-proof=" + nonce);
         string received = ReadProof(await SendBounded(client, remote, ct));
-        if (expected.Length != 64 || received.Length != 64 || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(expected), Encoding.ASCII.GetBytes(received)))
+        if (expected.Length != 64 || received.Length != 64
+            || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(expected), Encoding.ASCII.GetBytes(received)))
             throw new InvalidOperationException("The URL does not point to this MCP server. No credential was sent.");
         using var initialize = new HttpRequestMessage(HttpMethod.Post, profile.Endpoint);
         initialize.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
         initialize.Headers.Accept.ParseAdd("application/json, text/event-stream");
-        initialize.Content = new StringContent("{\"jsonrpc\":\"2.0\",\"id\":\"connection-check\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"ZeroIDE connection verifier\",\"version\":\"1.0\"}}}", Encoding.UTF8, "application/json");
+        initialize.Content = new StringContent(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"connection-check\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"ZeroIDE connection verifier\",\"version\":\"1.0\"}}}",
+            Encoding.UTF8,
+            "application/json");
         using var response = await client.SendAsync(initialize, HttpCompletionOption.ResponseHeadersRead, ct);
         response.EnsureSuccessStatusCode();
         string session = response.Headers.TryGetValues("Mcp-Session-Id", out var values) ? values.First() : "";
         try
         {
             string body = await ReadBounded(response, ct);
-            string json = body.TrimStart().StartsWith('{') ? body : body.Split('\n').FirstOrDefault(x => x.StartsWith("data: ", StringComparison.Ordinal))?[6..] ?? throw new InvalidDataException("Invalid MCP initialization response.");
+            string json = body.TrimStart().StartsWith('{')
+                ? body
+                : body.Split('\n').FirstOrDefault(x => x.StartsWith("data: ", StringComparison.Ordinal))?[6..]
+                    ?? throw new InvalidDataException("Invalid MCP initialization response.");
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
-            if (!root.TryGetProperty("id", out var id) || id.GetString() != "connection-check" || !root.TryGetProperty("result", out var result) || !result.TryGetProperty("protocolVersion", out _) || !result.TryGetProperty("serverInfo", out _))
+            if (!root.TryGetProperty("id", out var id) || id.GetString() != "connection-check"
+                || !root.TryGetProperty("result", out var result) || !result.TryGetProperty("protocolVersion", out _)
+                || !result.TryGetProperty("serverInfo", out _))
                 throw new InvalidDataException("MCP initialization did not succeed.");
         }
         finally
@@ -80,7 +89,9 @@ internal static class ConnectionVerifier
             if (output.Length + n > limit) throw new InvalidDataException("Connection response exceeds the size limit.");
             output.Write(buffer, 0, n);
             // MCP SSE initialize is a single complete event, not an endless stream.
-            if (response.Content.Headers.ContentType?.MediaType == "text/event-stream" && Encoding.UTF8.GetString(output.GetBuffer(), 0, (int)output.Length).Contains("\n\n")) break;
+            if (response.Content.Headers.ContentType?.MediaType == "text/event-stream"
+                && Encoding.UTF8.GetString(output.GetBuffer(), 0, (int)output.Length).Contains("\n\n"))
+                break;
         }
         return Encoding.UTF8.GetString(output.ToArray());
     }

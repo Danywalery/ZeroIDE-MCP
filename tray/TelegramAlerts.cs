@@ -1,18 +1,8 @@
-using System;
-using System.Collections.Generic;
-using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.IO;
-using System.Linq;
-using System.Net;
-using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
-using System.Threading;
-using System.Threading.Tasks;
-using System.Windows.Forms;
 
 namespace ZeroIDE.Mcp;
 
@@ -66,8 +56,9 @@ internal sealed class TelegramNotifier : IDisposable
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
     private static readonly Regex BotTokenPattern = new(@"^\d{5,15}:[A-Za-z0-9_-]{20,120}$", RegexOptions.Compiled);
     private static readonly Regex ChatIdPattern = new(@"^-?\d{4,20}$", RegexOptions.Compiled);
+
     private static readonly Regex SecretPatterns = new(
-        @"(?i)(Bearer\s+[A-Za-z0-9._\-~+/=]{12,}|\b\d{6,15}:[A-Za-z0-9_-]{25,}\b|\b(sk|ghp|gho|glpat|xox[baprs]|cr|ngrok)_[A-Za-z0-9_\-]{12,}\b|(token|secret|password|apikey|api_key|authtoken)\s*[=:]\s*['""]?[^\s'""]{8,}['""]?)",
+        @"(?i)(Bearer\s+[A-Za-z0-9._\-~+/=]{12,}|\b\d{6,15}:[A-Za-z0-9_-]{25,}\b|\b(sk|ghp|gho|glpat|xox[baprs]|cr|ngrok)_[A-Za-z0-9_\-]{12,}\b|(?-i:(?<![A-Za-z0-9_])(?:zide[cr]?|ap[wcr])_[A-Za-z0-9_\-]{20,}(?![A-Za-z0-9_\-]))|(token|secret|password|apikey|api_key|authtoken)\s*[=:]\s*['""]?[^\s'""]{8,}['""]?)",
         RegexOptions.Compiled);
 
     private readonly string _configPath;
@@ -653,7 +644,8 @@ internal sealed class TelegramSettingsDialog : Form
                 _notifier.UpdateConfig(new TelegramConfig());
                 DialogResult = DialogResult.OK;
                 Close();
-            }));
+            }
+            ));
         }
 
         var saveRect = new RectangleF(Width - 20 - 134, footerY + 16, 134, 36);

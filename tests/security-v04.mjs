@@ -82,6 +82,7 @@ async function startServer(name, opts = {}) {
   fs.mkdirSync(project, { recursive: true });
   fs.mkdirSync(logs, { recursive: true });
   fs.copyFileSync(serverSrc, path.join(dir, "server.mjs"));
+  fs.copyFileSync(path.join(path.dirname(serverSrc), "risk-rules.json"), path.join(dir, "risk-rules.json"));
   fs.symlinkSync(deps, path.join(dir, "node_modules"), "junction");
   if (opts.tokensFile !== undefined) fs.writeFileSync(path.join(dir, "tokens.json"), opts.tokensFile, "utf8");
   const port = await freePort();
@@ -357,18 +358,35 @@ async function main() {
 
   // S5: registry tokens only (no legacy token, OAuth off).
   {
-    const good = secret("apt_");
-    const revoked = secret("apt_");
-    const expired = secret("apt_");
+    const good = secret("zide_");
+    const legacyPrefix = secret("apw_");
+    const revoked = secret("zide_");
+    const expired = secret("zide_");
     const now = new Date().toISOString();
     const tokensFile = JSON.stringify({ version: 1, tokens: [
-      { id: "tok_good", label: "good", hash: sha256(good), scope: "read", createdAt: now },
+      { id: "tok_good", label: "good", hash: sha256(good), scope: "readwrite", createdAt: now },
+      { id: "tok_apw", label: "legacy-apw", hash: sha256(legacyPrefix), scope: "read", createdAt: now },
       { id: "tok_rev", label: "revoked", hash: sha256(revoked), scope: "read", createdAt: now, revoked: true },
       { id: "tok_exp", label: "expired", hash: sha256(expired), scope: "read", createdAt: now, expiresAt: "2020-01-01T00:00:00Z" },
     ] }, null, 2);
     const s = await startServer("s5-registry", { env: { MCP_OAUTH_ENABLED: "0" }, tokensFile });
-    const ok = await rpc(s, INIT, { token: good });
-    check("S5 an active registry token works without a legacy token", ok.status === 200, ok.status + " " + ok.text.slice(0, 200));
+    const { r: ok, session } = await openSession(s, good);
+    check("S5 an active zide_ registry token works without a legacy token", ok.status === 200 && !!session, ok.status + " " + ok.text.slice(0, 200));
+    const okOld = await rpc(s, INIT, { token: legacyPrefix });
+    check("S5 an existing apw_ registry token stays valid", okOld.status === 200, okOld.status + " " + okOld.text.slice(0, 200));
+    const leakedZide = "zide_AbCdEf0123456789_xyz987-";
+    const leakedApw = "apw_LegacyToken0123456789xyz";
+    const leakedRefresh = "zider_RefreshToken0123456789abcdef0123456789";
+    await callTool(s, good, session, "journal_entry", {
+      summary: `leak ${leakedZide} ${leakedApw} keep apr_1234abcd ZIDE_LONG_ENV_VAR_NAME_12345`,
+      outcome: "done",
+      next: `refresh ${leakedRefresh}`,
+    }, 2);
+    const journalText = readIf(path.join(s.logs, "journal.jsonl"));
+    check("S5 journal redacts bare zide_/apw_/zider_ tokens and keeps short apr_ ids & uppercase env names",
+      !journalText.includes(leakedZide) && !journalText.includes("xyz987-") && !journalText.includes(leakedApw) && !journalText.includes(leakedRefresh)
+        && journalText.includes("***REDACTED***") && journalText.includes("apr_1234abcd") && journalText.includes("ZIDE_LONG_ENV_VAR_NAME_12345"),
+      journalText.slice(-400));
     const rv = await rpc(s, INIT, { token: revoked });
     check("S5 revoked token: 401 TOKEN_REVOKED", rv.status === 401 && rv.json && rv.json.code === "TOKEN_REVOKED", rv.text);
     const ex = await rpc(s, INIT, { token: expired });

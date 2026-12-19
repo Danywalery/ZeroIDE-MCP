@@ -26,7 +26,13 @@ internal static partial class TrayUiTests
         var temp = Path.Combine(Path.GetTempPath(), "zeroide-tray-ui-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(temp);
         if (args.Length > 0) { captures = Path.GetFullPath(args[0]); Directory.CreateDirectory(captures); }
         string lang = I18n.CurrentLanguage; I18n.CurrentLanguage = "ru";
-        try { OldDesign(); Logo(); Panel(temp); GuardianCards(); ChangesFlow(temp); SettingsChanges(temp); UpdaterFlow(temp); UpdatePill(temp); UsageStats(temp); SetupProgram(temp); WhatsNew(temp); SupportCard(temp); Rooms(temp); Console.WriteLine("TOTAL TRAY UI: " + names.Count + " passed"); return 0; }
+        try
+        {
+            // ZEROIDE_TRAY_UI_ONLY=collab-parts runs only the #W5RY table-window parts (fast loop while drawing them)
+            if (Environment.GetEnvironmentVariable("ZEROIDE_TRAY_UI_ONLY") == "modes") { AgentModes(temp); Console.WriteLine("TOTAL TRAY UI (agent modes): " + names.Count + " passed"); return 0; }
+            if (Environment.GetEnvironmentVariable("ZEROIDE_TRAY_UI_ONLY") == "collab-parts") { CollabParts(temp); Console.WriteLine("TOTAL TRAY UI (collab parts): " + names.Count + " passed"); return 0; }
+            OldDesign(); Logo(); Panel(temp); GuardianCards(); ChangesFlow(temp); SettingsChanges(temp); UpdaterFlow(temp); UpdatePill(temp); UsageStats(temp); SetupProgram(temp); WhatsNew(temp); SupportCard(temp); TokenCleanup(temp); Rooms(temp); AgentModes(temp); Collab(temp); CollabParts(temp); Console.WriteLine("TOTAL TRAY UI: " + names.Count + " passed"); return 0;
+        }
         catch (Exception e) { Console.Error.WriteLine("FAIL  " + e); return 1; }
         finally { I18n.CurrentLanguage = lang; try { Directory.Delete(temp, true); } catch (IOException) { } }
     }
@@ -157,13 +163,15 @@ internal static partial class TrayUiTests
         Check(PermissionsConfig.CreateDefaultTools()["await_owner"].Mode == "deny", "await_owner (5 min standby) is disabled by default");
         Check(PermissionsConfig.CreateDefaultTools()["swarm_board"].Mode == "deny", "agent swarm (beta) is off by default");
         Check(PermissionsStore.DetectActivePreset(new PermissionsConfig()) == "balanced", "default permissions still match balanced preset with await_owner disabled");
-        Check(PermissionsStore.AllTools.Count == 21
+        Check(PermissionsConfig.CreateDefaultTools()["collab"].Mode == "deny", "collaboration table (beta) is off by default");
+        Check(PermissionsStore.AllTools.Count == 22
             && PermissionsStore.AllTools.Any(t => t.Name == "read_image")
             && PermissionsStore.AllTools.Any(t => t.Name == "file_ops")
             && PermissionsStore.AllTools.Any(t => t.Name == "system_info")
             && PermissionsStore.AllTools.Any(t => t.Name == "task_status")
             && PermissionsStore.AllTools.Any(t => t.Name == "swarm_board")
-            && PermissionsStore.AllTools.Any(t => t.Name == "swarm_consult"), "all 21 server tools including read_image, file_ops, system_info, swarm_board and swarm_consult appear in Settings");
+            && PermissionsStore.AllTools.Any(t => t.Name == "swarm_consult")
+            && PermissionsStore.AllTools.Any(t => t.Name == "collab"), "all 22 server tools including read_image, file_ops, system_info, swarm_board, swarm_consult and collab appear in Settings");
         Check(PermissionsConfig.CreateDefaultTools()["read_image"].Mode == "ask", "read_image defaults to ask in tray permissions");
         Check(PermissionsStore.AllTools.Any(t => t.Name == "await_owner" && t.RawDescriptionRu.Contains("не разрывать соединение", StringComparison.OrdinalIgnoreCase)), "await_owner description explains keeping MCP connected");
         Check(!panel.CurrentTipsForTest.Any(t => t.Tip.Contains("Удержание связи", StringComparison.OrdinalIgnoreCase)), "5-min pill and its tooltip are absent when await_owner is disabled");
@@ -255,6 +263,55 @@ internal static partial class TrayUiTests
             using var fullBmp = new Bitmap(fullFile);
             Save(fullBmp, "tray-panel-chat-expanded-ru");
         }
+        var scrollHistory = Enumerable.Range(1, 12)
+            .Select(i => new ChatHistoryItem($"chat-{i}", "agent", "demo", $"fixture chat {i:00}", "delivered", "")).ToList();
+        Set(ctx, "_chatHistory", scrollHistory);
+        Set(ctx, "_agentTasks", tasks); // the preceding standby preview intentionally cleared the selected task
+        string chatDraft = "первая строка\r\nвторая строка";
+        using (var scrollPanel = new TrayPopupForm(ctx, "panel"))
+        {
+            scrollPanel.SetComposerForPreview(true);
+            var editor = scrollPanel.Controls.OfType<TextBox>().Single();
+            _ = editor.Handle; // exercise native Edit notifications even though the fixture is not shown
+            Check(ctx.TaskAgent == "monday agent", "tray chat fixture starts with a selected agent");
+            var canSend = typeof(TrayPopupForm).GetProperty("AgentChatCanSend", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            editor.Text = new string('я', 2100);
+            Check(editor.Multiline && editor.AcceptsReturn && editor.MaxLength > 2100, "tray chat uses a native bounded multiline editor");
+            Check(editor.TextLength == 2100 && ctx.AgentChatDraft?.Length == 2100 && canSend.GetValue(scrollPanel) is false, "overlong chat input is kept for editing but is not sendable");
+            editor.Text = chatDraft;
+            Check(canSend.GetValue(scrollPanel) is true, "shortening a draft re-enables send");
+            Check(ctx.AgentChatDraftTarget == "monday agent", "editing a draft keeps its recipient");
+            string scrollFile = Path.Combine(temp, "panel-chat-scroll.png");
+            scrollPanel.RenderToBitmapFile(scrollFile);
+            bool Shows(int i) => scrollPanel.CurrentTipsForTest.Any(t => t.Tip.Contains($"fixture chat {i:00}", StringComparison.Ordinal));
+            Check(Shows(12) && !Shows(1), "tray chat viewport opens at the latest messages");
+            var hit = scrollPanel.CurrentTipsForTest.First(t => t.Tip.Contains("fixture chat 12", StringComparison.Ordinal)).Rect;
+            float scale = Math.Max(1f, scrollPanel.DeviceDpi / 96f);
+            var wheel = typeof(TrayPopupForm).GetMethod("OnMouseWheel", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            void Scroll(int delta) => wheel.Invoke(scrollPanel, [new MouseEventArgs(MouseButtons.None, 0,
+                (int)((hit.X + hit.Width / 2f) * scale), (int)((hit.Y + hit.Height / 2f) * scale), delta)]);
+            Scroll(12000); scrollPanel.RenderToBitmapFile(scrollFile);
+            Check(Shows(1) && !Shows(12), "scrolling can reach messages older than the last five");
+            float firstTop = scrollPanel.CurrentTipsForTest.First(t => t.Tip.Contains("fixture chat 01", StringComparison.Ordinal)).Rect.Y;
+            scrollHistory.Add(new ChatHistoryItem("chat-13", "agent", "demo", "fixture chat 13", "delivered", ""));
+            scrollPanel.RenderToBitmapFile(scrollFile);
+            Check(!Shows(13) && scrollPanel.CurrentTipsForTest.Any(t => t.Tip.Contains("fixture chat 01", StringComparison.Ordinal) && t.Rect.Y == firstTop)
+                && scrollPanel.CurrentTipsForTest.Any(t => t.Tip == "К последним сообщениям"), "incoming chat preserves the older view and offers a jump to latest");
+            Scroll(-12000); scrollPanel.RenderToBitmapFile(scrollFile);
+            Check(Shows(13) && !Shows(1), "scrolling back resumes following the latest messages");
+            using var preview = new Bitmap(scrollFile);
+            Save(preview, "tray-panel-chat-scroll-ru");
+        }
+        tasks.Clear();
+        tasks.Add(new AgentTaskState { AgentId = "other", AgentName = "other agent", Title = "Other task", Status = "running" });
+        ctx.SelectedAgentId = "other";
+        using (var reopened = new TrayPopupForm(ctx, "panel"))
+        {
+            var recipient = typeof(TrayPopupForm).GetProperty("AgentChatTarget", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Check(reopened.Controls.OfType<TextBox>().Single().Text == chatDraft, "reopening the tray preserves the multiline chat draft");
+            Check(ctx.TaskAgent == "other agent" && recipient.GetValue(reopened) as string == "monday agent", "reopening with another selected agent retains the original draft recipient");
+        }
+        tasks.Clear();
         Check(ctx.UserMessageLink == null, "a cleared banner has no button");
 
         // Secret dialog has its own "Open key page" button so TopMost never hides it
@@ -269,8 +326,10 @@ internal static partial class TrayUiTests
         // Telegram one-way alerts: validation, secret redaction, updates parsing, formatting, config persistence, and Settings -> Notifications render
         Check(TelegramNotifier.IsValidBotToken("123456789:AAFakeBotTokenForTest_1234567890") && !TelegramNotifier.IsValidBotToken("not-a-token"), "Telegram bot token validation works");
         Check(TelegramNotifier.IsValidChatId("987654321") && TelegramNotifier.IsValidChatId("-1001234567890") && !TelegramNotifier.IsValidChatId("@username"), "Telegram chat ID requires numeric ID");
-        string redacted = TelegramNotifier.RedactSecrets("token=supersecret123456 and 123456789:AAFakeBotTokenForTest_1234567890");
-        Check(!redacted.Contains("supersecret123456") && !redacted.Contains("AAFakeBotToken"), "Telegram notifier redacts secrets before sending");
+        string generatedTok = AccessStore.GeneratePlainToken();
+        Check(generatedTok.StartsWith("zide_", StringComparison.Ordinal) && generatedTok.Length == 37, $"AccessStore generates zide_ tokens ({generatedTok.Length} chars)");
+        string redacted = TelegramNotifier.RedactSecrets("token=supersecret123456 and 123456789:AAFakeBotTokenForTest_1234567890 and zide_AbCdEf0123456789_xyz987- and apw_LegacyToken0123456789xyz and zider_Refresh0123456789abcdef012345 keep apr_1234abcd ZIDE_LONG_ENV_VAR_NAME_12345");
+        Check(!redacted.Contains("supersecret123456") && !redacted.Contains("AAFakeBotToken") && !redacted.Contains("zide_AbCdEf") && !redacted.Contains("xyz987-") && !redacted.Contains("apw_Legacy") && !redacted.Contains("zider_Refresh") && redacted.Contains("apr_1234abcd") && redacted.Contains("ZIDE_LONG_ENV_VAR_NAME_12345"), "Telegram notifier redacts secrets including zide_/apw_/zider_ tokens without touching short apr_ ids or uppercase env vars");
         var parsedChat = TelegramNotifier.ParseLatestChatFromUpdates("{\"ok\":true,\"result\":[{\"update_id\":1,\"message\":{\"chat\":{\"id\":777888999,\"username\":\"danya_dev\",\"first_name\":\"Danya\"}}}]}");
         Check(parsedChat.ChatId == "777888999" && parsedChat.Label == "@danya_dev", "Telegram getUpdates parser extracts chat_id and @username");
         string doneHtml = TelegramNotifier.FormatTaskDone("monday agent", "Hill Rider <lunar>", "All <b>tests</b> passed", 4);

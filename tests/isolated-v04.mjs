@@ -37,7 +37,7 @@ const watchdog = setTimeout(() => {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sha256 = (s) => crypto.createHash("sha256").update(s, "utf8").digest("hex");
-const randomToken = () => "apw_" + crypto.randomBytes(24).toString("base64url");
+const randomToken = () => "zide_" + crypto.randomBytes(24).toString("base64url");
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -94,6 +94,7 @@ function prepare(name) {
   fs.writeFileSync(path.join(dir, "cfg", "tokens.json"), JSON.stringify({ version: 1, tokens }, null, 2));
   fs.writeFileSync(path.join(dir, "tokens-out.json"), JSON.stringify(plain, null, 2));
   fs.copyFileSync(serverSrc, path.join(dir, "server.mjs"));
+  fs.copyFileSync(path.join(path.dirname(serverSrc), "risk-rules.json"), path.join(dir, "risk-rules.json"));
   junction(deps, path.join(dir, "node_modules"));
   return dir;
 }

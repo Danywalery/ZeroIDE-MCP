@@ -1,7 +1,6 @@
 ﻿// Inter is embedded under the SIL Open Font License, see fonts/LICENSE.Inter.txt.
 // Generated, subsetted static fonts from the approved HTML references (Latin + Cyrillic).
 // Panel-only typography: does not change the mini panel or the classic context menu.
-using System.Drawing;
 using System.Drawing.Text;
 using System.IO.Compression;
 using System.Runtime.InteropServices;

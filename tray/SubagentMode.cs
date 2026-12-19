@@ -30,7 +30,9 @@ internal static class SubagentMode
             MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button1);
         if (answer != DialogResult.OK) return false;
         AdviserSwitch.Set(true);
+        SwarmSwitch.Set(true); // subagents work inside a swarm
         Apply(perms);
+        PermissionsStore.Save(perms);
         return true;
     }
 
@@ -41,11 +43,12 @@ internal static class SubagentMode
     // (the other tools get their previous modes back); the caller then saves the owner's choice for this tool.
     internal static bool ConfirmToolOff(IWin32Window owner, PermissionsConfig perms, string tool, string title)
     {
-        if (!AdviserSwitch.Enabled || !IsRequired(tool)) return true;
+        if (!SwarmSwitch.Active || !IsRequired(tool)) return true;
+        if (tool == "swarm_consult" && !AdviserSwitch.Enabled) return true; // the swarm alone does not need API subagents
         var answer = MessageBox.Show(owner,
-            I18n.Format("Subagents and the agent swarm do not work without “{0}”.\n\nIf you turn it off, subagents are turned off too: chats can no longer work in a swarm and API subagents become unavailable. The other swarm tools get their previous modes back.\n\nTurn off “{0}” and subagents?",
-                        "Субагенты и рой агентов не работают без инструмента «{0}».\n\nЕсли его отключить, субагенты тоже выключатся: чаты не смогут работать в рое, а субагенты по API станут недоступны. Остальные инструменты роя вернутся к прежним режимам.\n\nОтключить «{0}» и субагентов?", title),
-            I18n.T("Subagents will be turned off", "Субагенты выключатся"),
+            I18n.Format("The agent swarm and subagents do not work without “{0}”.\n\nIf you turn it off, the swarm and subagents are turned off too: chats can no longer work in a swarm and API subagents become unavailable. The other swarm tools get their previous modes back.\n\nTurn off “{0}”, the swarm and subagents?",
+                        "Рой агентов и субагенты не работают без инструмента «{0}».\n\nЕсли его отключить, рой и субагенты тоже выключатся: чаты не смогут работать в рое, а субагенты по API станут недоступны. Остальные инструменты роя вернутся к прежним режимам.\n\nОтключить «{0}», рой и субагентов?", title),
+            I18n.T("The swarm will be turned off", "Рой выключится"),
             MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
         if (answer != DialogResult.OK) return false;
         TurnOff(perms);
@@ -55,7 +58,19 @@ internal static class SubagentMode
     internal static void TurnOff(PermissionsConfig perms)
     {
         AdviserSwitch.Set(false);
+        SwarmSwitch.Set(false);
         Restore(perms);
+    }
+
+    // Settings → Agent modes: subagents go off, the swarm stays on (it has a switch of its own now).
+    // API subagents get a previous "off" back; the record stays for the swarm switch.
+    internal static void TurnOffKeepSwarm(PermissionsConfig perms)
+    {
+        AdviserSwitch.Set(false);
+        SwarmSwitch.Set(true);
+        var before = perms.ModesBeforeSubagents;
+        if (before != null && before.TryGetValue("swarm_consult", out var consult) && consult == "deny") PermissionsStore.SetToolMode(perms, "swarm_consult", "deny");
+        PermissionsStore.Save(perms);
     }
 
     // Remembers the current modes (only once, so repeated clicks keep the real "before") and allows the three tools.

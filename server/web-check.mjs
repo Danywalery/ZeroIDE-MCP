@@ -500,7 +500,10 @@ function pageKit() {
       if (el.tagName !== "SELECT") el = el.querySelector("select") || el;
       if (el.tagName !== "SELECT") return { found: true, wrongKind: true, desc: describe(el) };
       const want = norm(option), low = want.toLowerCase(), options = Array.from(el.options);
-      const pick = options.find((o) => norm(o.text) === want || o.value === option) || options.find((o) => norm(o.text).toLowerCase() === low || o.value.toLowerCase() === low) || options.find((o) => norm(o.text).toLowerCase().includes(low));
+      const pick =
+        options.find((o) => norm(o.text) === want || o.value === option) ||
+        options.find((o) => norm(o.text).toLowerCase() === low || o.value.toLowerCase() === low) ||
+        options.find((o) => norm(o.text).toLowerCase().includes(low));
       if (!pick) return { found: true, noOption: true, options: options.slice(0, 15).map((o) => norm(o.text)) };
       el.value = pick.value;
       pick.selected = true;
@@ -533,7 +536,10 @@ function pageKit() {
         if (tag === "a") line += " -> " + short(el.getAttribute("href") || "", 70);
         if (tag === "input" && /^(checkbox|radio)$/.test(el.type)) line += el.checked ? " (checked)" : " (not checked)";
         else if ((tag === "input" || tag === "textarea") && !/^(button|submit|reset|file|password)$/.test(el.type) && el.value) line += " = " + JSON.stringify(short(String(el.value), 40));
-        if (tag === "select") line += " = " + JSON.stringify(el.selectedOptions[0] ? norm(el.selectedOptions[0].text) : "") + " of [" + Array.from(el.options).slice(0, 8).map((o) => norm(o.text)).join(", ") + (el.options.length > 8 ? ", …" : "") + "]";
+        if (tag === "select") {
+          const chosen = JSON.stringify(el.selectedOptions[0] ? norm(el.selectedOptions[0].text) : "");
+          line += " = " + chosen + " of [" + Array.from(el.options).slice(0, 8).map((o) => norm(o.text)).join(", ") + (el.options.length > 8 ? ", …" : "") + "]";
+        }
         if (el.disabled) line += " (disabled)";
         if (el.id) line += "  #" + el.id;
         out.push(line);
@@ -811,6 +817,16 @@ async function main() {
     return found;
   }
 
+  /** The page's answer to a question, asked again every 120 ms until it finds something or the step's patience runs out. */
+  async function askUntilFound(...question) {
+    const limit = Math.min(Date.now() + opts.patience * 1000, deadline);
+    for (;;) {
+      const answer = await inPage(...question);
+      if (answer.found || Date.now() >= limit) return answer;
+      await sleep(120);
+    }
+  }
+
   async function clickAt(x, y) {
     await page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
     await page("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
@@ -892,13 +908,7 @@ async function main() {
         await settle(2500);
         return "";
       case "select": {
-        const limit = Math.min(Date.now() + opts.patience * 1000, deadline);
-        let answer;
-        for (;;) {
-          answer = await inPage("choose", a, b);
-          if (answer.found || Date.now() >= limit) break;
-          await sleep(120);
-        }
+        const answer = await askUntilFound("choose", a, b);
         if (!answer.found) throw new StepError(`nothing on the page matches ${quote(a)}` + (answer.note ? ": " + answer.note : ""), answer.hint ? "The page has: " + answer.hint : "");
         if (answer.wrongKind) throw new StepError(answer.desc + " is not a <select> list: click it, then click the option");
         if (answer.noOption) throw new StepError(`the list has no option ${quote(b)}; it has: ${answer.options.join(", ")}`);
@@ -906,13 +916,7 @@ async function main() {
         return `${answer.desc}: ${quote(answer.chosen)}`;
       }
       case "scroll": {
-        const limit = Math.min(Date.now() + opts.patience * 1000, deadline);
-        let answer;
-        for (;;) {
-          answer = await inPage("scroll", a);
-          if (answer.found || Date.now() >= limit) break;
-          await sleep(120);
-        }
+        const answer = await askUntilFound("scroll", a);
         if (!answer.found) throw new StepError(`nothing on the page matches ${quote(a)}` + (answer.note ? ": " + answer.note : ""));
         await settle(1000);
         return (answer.desc ? answer.desc + ", " : "") + "the page is scrolled to " + answer.y + " px";
@@ -1065,7 +1069,11 @@ async function main() {
     for (let k = report.steps.length; k < steps.length; k++) report.steps.push({ n: k + 1, name: steps[k].name, step: label(steps[k]), ok: false, skipped: true, detail: "" });
   } else if (outcome instanceof Error) {
     const early = !report.browser.includes(" ") || !state.session;
-    report.result = early ? `the browser did not start (${browser.file})` + (child.exitCode !== null ? ", exit code " + child.exitCode : "") + (complaint.trim() ? ": " + cut(oneLine(complaint), 400) : ": " + outcome.message) : "the run broke: " + outcome.message;
+    report.result = early
+      ? `the browser did not start (${browser.file})` +
+        (child.exitCode !== null ? ", exit code " + child.exitCode : "") +
+        (complaint.trim() ? ": " + cut(oneLine(complaint), 400) : ": " + outcome.message)
+      : "the run broke: " + outcome.message;
     report.exitCode = early ? 5 : 1;
   }
   report.hints = [];

@@ -10,7 +10,6 @@
 // included, can tell one installation from another.
 
 using System.Globalization;
-using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -97,7 +96,13 @@ internal sealed class UsagePulse : IDisposable
         _state = LoadState(installDir);
         if (endpoint == null) return;
         // A pulse is one self-contained request: no cookies, no redirects to follow.
-        _http = new HttpClient(handler ?? new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(1) }) { Timeout = TimeSpan.FromSeconds(10) };
+        _http = new HttpClient(handler ?? new SocketsHttpHandler
+        {
+            UseCookies = false,
+            AllowAutoRedirect = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(1)
+        })
+        { Timeout = TimeSpan.FromSeconds(10) };
         _http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "ZeroIDE-MCP/" + _version);
     }
 

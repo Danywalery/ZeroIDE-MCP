@@ -1,11 +1,6 @@
-using System;
-using System.Collections.Generic;
-using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
-using System.Linq;
 using System.Runtime.InteropServices;
-using System.Windows.Forms;
 
 namespace ZeroIDE.Mcp;
 
@@ -32,9 +27,10 @@ internal enum IconKind
     Home,
     Shield, ShieldCheck, Image, Lightbulb, Gauge, Server, User, Sliders, FolderLock,
     History, Heart, Wallet,
+    Table, Pause, Skip, Send,
 }
 
-/// <summary>Colour/metric set for toast & approval cards (card style: glass | light | compact | neon).</summary>
+/// <summary>Colour/metric set for toast and approval cards (card style: glass | light | compact | neon).</summary>
 internal sealed record CardPalette(
     string Name,
     Color Surface,
@@ -155,7 +151,8 @@ internal static class Theme
 
     // ------------------------------------------------------------------ typography
     private static readonly object FontLock = new();
-    // Cached fonts are SHARED for the lifetime of the process — callers must NEVER dispose them (a disposed cached font breaks every later draw with "Parameter is not valid").
+    // Cached fonts are SHARED for the lifetime of the process — callers must NEVER dispose them
+    // (a disposed cached font breaks every later draw with "Parameter is not valid").
     private static readonly Dictionary<string, System.Drawing.Font> FontCache = new();
     private static bool _fontsProbed;
     private static string _familyText = "Segoe UI";
@@ -585,10 +582,12 @@ internal static class Theme
             case ButtonKind.Subtle:
                 return (hov ? HoverOverlay : prs ? PressedOverlay : Color.Transparent, TextPrimary, Color.Transparent);
             case ButtonKind.Outline:
-                return (hov ? WithAlpha(Accent, 46) : prs ? WithAlpha(Accent, 66) : WithAlpha(Accent, 20), AccentText, WithAlpha(Accent, hov || prs ? 170 : 130));
+                return (hov ? WithAlpha(Accent, 46) : prs ? WithAlpha(Accent, 66) : WithAlpha(Accent, 20),
+                    AccentText, WithAlpha(Accent, hov || prs ? 170 : 130));
             case ButtonKind.Danger:
                 // soft destructive: red wash + red text + red hairline (mockups: «Отклонить», «Запретить»)
-                return (hov ? WithAlpha(Danger, 56) : prs ? WithAlpha(Danger, 76) : WithAlpha(Danger, 36), DangerText, WithAlpha(Danger, hov || prs ? 120 : 84));
+                return (hov ? WithAlpha(Danger, 56) : prs ? WithAlpha(Danger, 76) : WithAlpha(Danger, 36),
+                    DangerText, WithAlpha(Danger, hov || prs ? 120 : 84));
             default:
                 Color b = kind == ButtonKind.DangerSolid ? Danger : kind == ButtonKind.Success ? Success : Warning;
                 Color bg = hov ? Lighten(b, 0.08f) : prs ? Darken(b, 0.10f) : b;
@@ -611,7 +610,9 @@ internal static class Theme
         {
             DrawGlow(g, r, radius, state == ButtonState.Hover ? WithAlpha(Accent, 95) : AccentGlow, 6, 2f);
             Color top = state == ButtonState.Hover ? Lighten(AccentGradTop, 0.10f) : state == ButtonState.Pressed ? AccentPressed : AccentGradTop;
-            Color bot = state == ButtonState.Hover ? Lighten(AccentGradBottom, 0.08f) : state == ButtonState.Pressed ? Darken(AccentGradBottom, 0.08f) : AccentGradBottom;
+            Color bot = state == ButtonState.Hover ? Lighten(AccentGradBottom, 0.08f)
+                : state == ButtonState.Pressed ? Darken(AccentGradBottom, 0.08f)
+                : AccentGradBottom;
             FillRoundGradient(g, r, radius, top, bot);
             DrawTopHighlight(g, r, radius, Color.FromArgb(28, 255, 255, 255));
             StrokeRound(g, r, radius, Color.FromArgb(40, 255, 255, 255));
@@ -856,7 +857,8 @@ internal static class Theme
         if (radius > 0) FillRoundGradient(g, r, radius, BgGradTop, BgGradBottom);
         else
         {
-            using var brush = new LinearGradientBrush(new RectangleF(r.X, r.Y - 0.5f, r.Width, r.Height + 1f), BgGradTop, BgGradBottom, LinearGradientMode.Vertical);
+            using var brush = new LinearGradientBrush(
+                new RectangleF(r.X, r.Y - 0.5f, r.Width, r.Height + 1f), BgGradTop, BgGradBottom, LinearGradientMode.Vertical);
             g.FillRectangle(brush, r);
         }
     }
@@ -901,7 +903,8 @@ internal static class Theme
         var fr = new RectangleF(r.X, r.Y, Math.Max(r.Height, r.Width * f), r.Height);
         Color c = color ?? Accent;
         using var path = RoundRect(fr, radius);
-        using var brush = new LinearGradientBrush(new RectangleF(fr.X - 0.5f, fr.Y, fr.Width + 1f, fr.Height), Lighten(c, 0.12f), c, LinearGradientMode.Horizontal);
+        using var brush = new LinearGradientBrush(
+            new RectangleF(fr.X - 0.5f, fr.Y, fr.Width + 1f, fr.Height), Lighten(c, 0.12f), c, LinearGradientMode.Horizontal);
         g.FillPath(brush, path);
     }
 
@@ -1291,6 +1294,26 @@ internal static class Theme
                 Poly(6f, 6.5f, 15.6f, 3.6f, 17f, 6.5f);
                 Rect(14.6f, 10.9f, 6.4f, 4.2f, 1.6f);
                 Dot(17.2f, 13f, 0.9f);
+                break;
+            case IconKind.Table:
+                // A round table seen from above and three seats around it (collaboration table).
+                Circle(12f, 12.6f, 5f);
+                Dot(12f, 3.4f, 1.9f);
+                Dot(20.2f, 17.4f, 1.9f);
+                Dot(3.8f, 17.4f, 1.9f);
+                break;
+            case IconKind.Pause:
+                Line(9f, 6f, 9f, 18f);
+                Line(15f, 6f, 15f, 18f);
+                break;
+            case IconKind.Skip:
+                Polygon(6f, 6f, 15f, 12f, 6f, 18f);
+                Line(18.5f, 6f, 18.5f, 18f);
+                break;
+            case IconKind.Send:
+                // A paper plane.
+                Polygon(3.5f, 11f, 20.5f, 4f, 14f, 20.5f, 11f, 13.5f);
+                Line(11f, 13.5f, 20.5f, 4f);
                 break;
         }
     }

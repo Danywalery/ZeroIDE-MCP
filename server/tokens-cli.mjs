@@ -52,7 +52,7 @@ function save(reg) {
 }
 
 function sha256(s) { return crypto.createHash("sha256").update(s, "utf8").digest("hex"); }
-function genToken() { return "apw_" + crypto.randomBytes(24).toString("base64url"); }
+function genToken() { return "zide_" + crypto.randomBytes(24).toString("base64url"); }
 function genId() { return "tok_" + crypto.randomBytes(4).toString("hex"); }
 
 const SCOPES = ["read", "readwrite", "full"];

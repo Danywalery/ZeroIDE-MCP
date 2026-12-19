@@ -1,10 +1,5 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Linq;
+﻿using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
-using System.Windows.Forms;
 
 namespace ZeroIDE.Mcp;
 
@@ -30,7 +25,6 @@ internal sealed partial class TrayPopupForm : Form
     private readonly HashSet<string> _expandedChatIds = new(StringComparer.Ordinal);
     private bool _composerOpen;
     private string _composerText = "";
-    private bool _composerTargetAll;
     private string _composerFeedback = "";
     private DateTime _composerFeedbackUntil = DateTime.MinValue;
     private float _scrollY;
@@ -53,6 +47,7 @@ internal sealed partial class TrayPopupForm : Form
         _motionTimer = new UiFrameTimer(this);
         _ctx = ctx;
         RefreshRooms();
+        RefreshCollab();
         _mode = mode == "mini" ? "mini" : "panel";
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -63,6 +58,7 @@ internal sealed partial class TrayPopupForm : Form
         DoubleBuffered = true;
         KeyPreview = true;
         AccessibleName = Theme.ProductName;
+        InitAgentChatEditor();
         _toolTip.InitialDelay = 220;
         _toolTip.ReshowDelay = 80;
         _toolTip.AutoPopDelay = 12000;
@@ -71,11 +67,13 @@ internal sealed partial class TrayPopupForm : Form
         var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
         Location = new Point(Math.Clamp(Cursor.Position.X - Width / 2, wa.Left + 8, Math.Max(wa.Left + 8, wa.Right - Width - 12)), wa.Bottom - Height - 10);
         Deactivate += (_, _) => { try { Close(); } catch { } };
-        _refreshTimer.Tick += (_, _) => { if (_mode == "panel") { RefreshRooms(); ReflowPanel(); } Invalidate(); };
+        _refreshTimer.Tick += (_, _) => { if (_mode == "panel") { RefreshRooms(); RefreshCollab(); ReflowPanel(); } Invalidate(); };
         _refreshTimer.Start();
         if (_mode == "panel") {
             _motionTimer.Tick += (_, _) => {
-                bool moving = Visible && ((TaskBlockVisible && _ctx.TaskStatus == "running") || _ctx.LastEvent?.Status is "running" or "pending");
+                bool moving = Visible && (CollabActive
+                    || (TaskBlockVisible && _ctx.TaskStatus == "running")
+                    || _ctx.LastEvent?.Status is "running" or "pending");
                 _motion.SetActive(moving);
                 if (moving) Invalidate();
             };
@@ -97,13 +95,14 @@ internal sealed partial class TrayPopupForm : Form
     private float TaskCardBaseHeight => (TaskBlockVisible ? 94f + AgentTabsHeight + (_taskExpanded ? TaskDetailsHeight : 0f) : 176f);
     private float ChatFeedHeight => MeasureChatFeedHeight();
     private float StandbyBarHeight => _ctx.StandbyRemainingSec > 0 ? 38f : 0f;
-    private float ComposerCardHeight => (_composerOpen ? 154f : 58f) + StandbyBarHeight + ChatFeedHeight;
+    private float ComposerCardHeight => (_composerOpen ? 168f : 58f) + StandbyBarHeight + ChatFeedHeight;
 
     /// <summary>Preview/test helpers to render expanded chat, message banner, task card, and full bubble states directly.</summary>
     internal void SetComposerForPreview(bool open, string draft = "")
     {
         _composerOpen = open;
         _composerText = draft ?? "";
+        StoreAgentChatDraft(draft ?? "");
     }
 
     internal void SetMessageExpandedForPreview(bool expanded)
@@ -132,14 +131,21 @@ internal sealed partial class TrayPopupForm : Form
             return Math.Max(46f, h + 6f);
         }
     }
-    internal float RoomBlockHeight => AdviserSwitch.Enabled ? RoomsHeight+12f : 0f;
-    internal float DrawRoomBlock(Graphics g,float y){if(!AdviserSwitch.Enabled)return y;DrawRooms(g,new RectangleF(14,y,PanelWidth-28,RoomsHeight));return y+RoomsHeight+12;}
+    internal float RoomBlockHeight => SwarmSwitch.Active ? RoomsHeight+12f : 0f;
+    internal float DrawRoomBlock(Graphics g, float y)
+    {
+        if (!SwarmSwitch.Active) return y;
+        DrawRooms(g, new RectangleF(14, y, PanelWidth - 28, RoomsHeight));
+        return y + RoomsHeight + 12;
+    }
     private float BodyHeight()
     {
+        if (CollabActive) return CollabBodyHeight();
         float h = 70f + (_statusExpanded ? 52f : 0f);
         if (!string.IsNullOrEmpty(_ctx.UserMessageText)) h += MessageHeight + 12f;
         if (_ctx.ConfinementEnabled) h += 42f;
         if (_recentExpanded) return h + 12f + 38f + 12f + Math.Max(100f, Math.Min(RecentCalls.Count, 9) * 70f);
+        h += ClosedTableHeight;
         h += RoomBlockHeight;
         h += 12f + TaskCardBaseHeight;
         h += 12f + ComposerCardHeight;
@@ -164,7 +170,9 @@ internal sealed partial class TrayPopupForm : Form
         if (Width == w && Height == h) return;
         int right = Right, bottom = Bottom;
         Size = new Size(w, h);
-        Location = new Point(Math.Clamp(right - w, wa.Left + 8, Math.Max(wa.Left + 8, wa.Right - w - 8)), Math.Max(wa.Top + 8, Math.Min(bottom - h, wa.Bottom - h - 8)));
+        Location = new Point(
+            Math.Clamp(right - w, wa.Left + 8, Math.Max(wa.Left + 8, wa.Right - w - 8)),
+            Math.Max(wa.Top + 8, Math.Min(bottom - h, wa.Bottom - h - 8)));
     }
 
     private void ChangeView(Action change)
@@ -207,6 +215,7 @@ internal sealed partial class TrayPopupForm : Form
     {
         base.OnMouseMove(e);
         _mousePos = new PointF(e.X / ScaleFactor, e.Y / ScaleFactor);
+        if (_agentChatDragging) { DragAgentChat(_mousePos.Y); return; }
         int idx = _hits.FindIndex(h => h.Rect.Contains(_mousePos));
         Cursor = idx >= 0 ? Cursors.Hand : Cursors.Default;
         if (idx != _hoveredHitIdx) { _hoveredHitIdx = idx; Invalidate(); }
@@ -225,14 +234,29 @@ internal sealed partial class TrayPopupForm : Form
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left) return;
         var p = new PointF(e.X / ScaleFactor, e.Y / ScaleFactor);
+        if (BeginAgentChatDrag(p)) return;
         var hit = _hits.FirstOrDefault(h => h.Rect.Contains(p));
         hit.OnClick?.Invoke();
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (e.Button == MouseButtons.Left && _agentChatDragging) { _agentChatDragging = false; Capture = false; }
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (!Capture) _agentChatDragging = false;
     }
 
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         base.OnMouseWheel(e);
         if (_mode == "mini") return;
+        if (AgentChatOpen && _agentChatWheelArea.Contains(e.X / ScaleFactor, e.Y / ScaleFactor)
+            && ScrollAgentChatTo(_agentChatScroll - e.Delta / 120f * 54f)) return;
         float max = Math.Max(0, BodyHeight() - Math.Max(1, LogicalHeight - 132f));
         _scrollY = Math.Clamp(_scrollY - e.Delta / 120f * 44f, 0, max);
         _keyboardHitIdx = -1; Invalidate();
@@ -242,11 +266,11 @@ internal sealed partial class TrayPopupForm : Form
     {
         if (keyData == Keys.Escape)
         {
-            if (_composerOpen && _composerText.Length > 0) { _composerText = ""; Invalidate(); return true; }
+            if (CollabActive && _composerOpen && _composerText.Length > 0) { _composerText = ""; Invalidate(); return true; }
             if (_composerOpen) { ChangeView(() => _composerOpen = false); return true; }
             Close(); return true;
         }
-        if (_mode == "panel" && _composerOpen)
+        if (CollabActive && _mode == "panel" && _composerOpen)
         {
             if (keyData == Keys.Back)
             {
@@ -274,8 +298,14 @@ internal sealed partial class TrayPopupForm : Form
                 return true;
             }
         }
+        if (AgentChatOpen && _agentChatEditor?.Focused != true)
+        {
+            if (keyData == Keys.PageUp && ScrollAgentChatTo(_agentChatScroll - AgentChatFeedHeight)) return true;
+            if (keyData == Keys.PageDown && ScrollAgentChatTo(_agentChatScroll + AgentChatFeedHeight)) return true;
+        }
         if (_mode == "panel" && (keyData == Keys.Tab || keyData == (Keys.Shift | Keys.Tab)))
         {
+            if (_agentChatEditor?.Focused == true) { ActiveControl = null; Focus(); }
             if (_hits.Count > 0)
             {
                 _keyboardHitIdx = _keyboardHitIdx < 0 ? (keyData == Keys.Tab ? 0 : _hits.Count - 1)
@@ -292,7 +322,7 @@ internal sealed partial class TrayPopupForm : Form
     protected override void OnKeyPress(KeyPressEventArgs e)
     {
         base.OnKeyPress(e);
-        if (_mode != "panel") return;
+        if (_mode != "panel" || !CollabActive) return;
         if (!char.IsControl(e.KeyChar))
         {
             if (!_composerOpen) ChangeView(() => _composerOpen = true);
@@ -307,20 +337,9 @@ internal sealed partial class TrayPopupForm : Form
 
     private void SubmitComposerMessage(bool stopCommand)
     {
+        if (!CollabActive) { _ = SendAgentChatAsync(stopCommand); return; }
         string text = _composerText.Trim();
-        if (string.IsNullOrEmpty(text)) return;
-        string target = _composerTargetAll || string.IsNullOrWhiteSpace(_ctx.TaskAgent) ? "*" : _ctx.TaskAgent;
-        _composerText = "";
-        _composerFeedback = stopCommand
-            ? I18n.T("Stopping command & sending…", "Остановка команды и отправка…")
-            : I18n.T("Queued for instant delivery…", "Отправлено в мгновенный шлюз…");
-        _composerFeedbackUntil = DateTime.Now.AddSeconds(4);
-        _ = Task.Run(async () =>
-        {
-            await _ctx.SendOwnerMessageAsync(target, text, stopCommand);
-            try { BeginInvoke(new Action(Invalidate)); } catch { }
-        });
-        Invalidate();
+        if (text.Length > 0) SubmitCollabMessage(text);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -369,7 +388,9 @@ internal sealed partial class TrayPopupForm : Form
 
         float textW = Width - 132f - 38f - 8f;
         Theme.DrawText(g, Theme.ProductName, Theme.BodyStrong, TextPri, new RectangleF(38f, 10f, textW, 21f));
-        string sub = _ctx.CurrentState == "on" ? I18n.T("Online", "Онлайн") : (_ctx.CurrentState == "starting" ? I18n.T("Starting…", "Запуск…") : I18n.T("Off", "Выключено"));
+        string sub = _ctx.CurrentState == "on"
+            ? I18n.T("Online", "Онлайн")
+            : (_ctx.CurrentState == "starting" ? I18n.T("Starting…", "Запуск…") : I18n.T("Off", "Выключено"));
         if (_ctx.MissedCount > 0)
             sub += I18n.Format(" · missed: {0}", " · пропущено: {0}", _ctx.MissedCount);
         else if (_ctx.ConfinementEnabled)
@@ -413,7 +434,9 @@ internal sealed partial class TrayPopupForm : Form
 
     private void DrawPanelMode(Graphics g)
     {
-        DrawHeader(g);
+        _agentChatEditorArea = _agentChatWheelArea = _agentChatTrack = _agentChatThumb = RectangleF.Empty;
+        bool collab = CollabActive;
+        if (collab) DrawCollabHeader(g); else DrawHeader(g);
         float available = Math.Max(1, LogicalHeight - 132f);
         _scrollY = Math.Clamp(_scrollY, 0, Math.Max(0, BodyHeight() - available));
         var bodyClip = new RectangleF(10, 52, PanelWidth - 20, available);
@@ -422,6 +445,9 @@ internal sealed partial class TrayPopupForm : Form
         g.TranslateTransform(0, -_scrollY);
         float y = 52f;
         int bodyHits = _hits.Count, bodyTips = _tips.Count;
+        if (collab) DrawCollabBody(g, y);
+        else
+        {
         if (!string.IsNullOrEmpty(_ctx.UserMessageText))
         {
             DrawMessageBanner(g, new RectangleF(14, y, PanelWidth - 28, MessageHeight));
@@ -435,7 +461,12 @@ internal sealed partial class TrayPopupForm : Form
             Theme.FillRound(g, r, 9, Theme.SuccessSubtle);
             Theme.StrokeRound(g, r, 9, Theme.WithAlpha(Theme.Success, 56));
             Theme.DrawIcon(g, IconKind.Folder, new RectangleF(26, y + 7, 16, 16), Theme.Success);
-            DrawFitted(g, I18n.Format("Single folder: {0} · terminal off", "Одна папка: {0} · терминал откл.", EventHumanizer.GetLeafName(_ctx.ConfinementRoot)), PanelTypography.Get(12.5f), Theme.SuccessText, new RectangleF(50, y, PanelWidth - 98, 30));
+            DrawFitted(g,
+                I18n.Format(
+                    "Single folder: {0} · terminal off",
+                    "Одна папка: {0} · терминал откл.",
+                    EventHumanizer.GetLeafName(_ctx.ConfinementRoot)),
+                PanelTypography.Get(12.5f), Theme.SuccessText, new RectangleF(50, y, PanelWidth - 98, 30));
             Theme.DrawIcon(g, IconKind.ChevronRight, new RectangleF(PanelWidth - 42, y + 7, 16, 16), Theme.SuccessText);
             _hits.Add((r, () => { Close(); _ctx.OpenSettingsWindow("access"); }));
             y += 42;
@@ -443,13 +474,14 @@ internal sealed partial class TrayPopupForm : Form
         if (_recentExpanded) DrawHistory(g, y);
         else
         {
-            y = DrawRoomBlock(g,y);
-            // Room renderer returned the next vertical position.
+            y = DrawClosedTable(g, y);
+            y = DrawRoomBlock(g, y);
             DrawTaskCard(g, new RectangleF(14, y, PanelWidth - 28, TaskCardBaseHeight));
             y += TaskCardBaseHeight + 12;
             DrawComposerCard(g, new RectangleF(14, y, PanelWidth - 28, ComposerCardHeight));
             y += ComposerCardHeight + 12;
             if (TaskBlockVisible) DrawLatestCard(g, new RectangleF(14, y, PanelWidth - 28, 120));
+        }
         }
         g.Restore(saved);
         // Hit targets use final viewport coordinates, never off-screen card coordinates.
@@ -468,9 +500,12 @@ internal sealed partial class TrayPopupForm : Form
         if (BodyHeight() > available)
         {
             float track = available - 8, thumb = Math.Max(24, track * available / BodyHeight());
-            Theme.FillRound(g, new RectangleF(PanelWidth - 7, 56 + (track - thumb) * _scrollY / (BodyHeight() - available), 3, thumb), 1.5f, Theme.BorderStrong);
+            Theme.FillRound(g,
+                new RectangleF(PanelWidth - 7, 56 + (track - thumb) * _scrollY / (BodyHeight() - available), 3, thumb),
+                1.5f, Theme.BorderStrong);
         }
-        DrawFooter(g);
+        if (collab) DrawCollabFooter(g); else DrawFooter(g);
+        PlaceAgentChatEditor(bodyClip);
     }
 
     private void DrawHeader(Graphics g)
@@ -480,7 +515,9 @@ internal sealed partial class TrayPopupForm : Form
         Theme.DrawText(g, Theme.ProductName, PanelTypography.Get(14.5f, true), TextPri, new RectangleF(53, 14, PanelWidth - 182, 24));
         bool isOn = _ctx.CurrentState is "on" or "starting";
         var toggle = new RectangleF(PanelWidth - 106, 15, 44, 24);
-        DrawUpdatePill(g, 53f + Theme.MeasureText(g, Theme.ProductName, PanelTypography.Get(14.5f, true)).Width + 12f, toggle.X - 10f);
+        // Collaboration mode on: the table button sits left of the MCP switch, and the update pill ends before it.
+        float pillRight = CollabSwitch.Enabled ? DrawTableButton(g, new RectangleF(toggle.X - 42, 11, 32, 32)) - 8f : toggle.X - 10f;
+        DrawUpdatePill(g, 53f + Theme.MeasureText(g, Theme.ProductName, PanelTypography.Get(14.5f, true)).Width + 12f, pillRight);
         Theme.DrawToggle(g, new RectangleF(toggle.X + 3, toggle.Y + 1, 38, 22), isOn, toggle.Contains(_mousePos), false, Theme.Accent);
         _tips.Add((toggle, isOn ? I18n.T("Turn MCP off", "Выключить MCP") : I18n.T("Turn MCP on", "Включить MCP")));
         _hits.Add((toggle, () => { if (isOn) _ctx.StopServerFromUi("disabled from panel"); else _ctx.StartServerFromUi(null); Invalidate(); }));
@@ -513,7 +550,8 @@ internal sealed partial class TrayPopupForm : Form
         Theme.FillRound(g, pill, height / 2f, hover ? Theme.WithAlpha(Theme.Accent, 64) : Theme.AccentSubtle);
         Theme.StrokeRound(g, pill, height / 2f, Theme.WithAlpha(Theme.Accent, hover ? 170 : 110));
         Theme.DrawIcon(g, IconKind.Refresh, new RectangleF(pill.X + padLeft, pill.Y + (height - icon) / 2f, icon, icon), Theme.AccentText);
-        Theme.DrawText(g, label, font, Theme.AccentText, new RectangleF(pill.X + padLeft + icon + gap, pill.Y, pill.Width - padLeft - icon - gap - padRight + 2f, height));
+        Theme.DrawText(g, label, font, Theme.AccentText,
+            new RectangleF(pill.X + padLeft + icon + gap, pill.Y, pill.Width - padLeft - icon - gap - padRight + 2f, height));
         string tip = upd.Stage == UpdateStage.Available || string.IsNullOrWhiteSpace(upd.Message)
             ? I18n.Format("Version {0} is available. Click to open Updates.", "Доступна версия {0}. Нажмите, чтобы открыть обновления.", upd.Latest.Version)
             : upd.Message;
@@ -527,7 +565,9 @@ internal sealed partial class TrayPopupForm : Form
         Surface(g, r);
         Wash(g, r, c, 26);
         Theme.DrawStatusDot(g, new PointF(r.X + 26, r.Y + 35), 6, c, halo: _ctx.CurrentState != "off");
-        string title = _ctx.CurrentState == "on" ? I18n.T("MCP online", "MCP онлайн") : _ctx.CurrentState == "starting" ? I18n.T("Starting…", "Запуск…") : I18n.T("Server off", "Сервер выключен");
+        string title = _ctx.CurrentState == "on" ? I18n.T("MCP online", "MCP онлайн")
+            : _ctx.CurrentState == "starting" ? I18n.T("Starting…", "Запуск…")
+            : I18n.T("Server off", "Сервер выключен");
         float titleW = r.Width - 100;
         if (_ctx.MissedCount > 0)
         {
@@ -543,9 +583,14 @@ internal sealed partial class TrayPopupForm : Form
         }
         DrawFitted(g, title, PanelTypography.Get(14.5f, true), TextPri, new RectangleF(r.X + 50, r.Y + 12, titleW, 23));
         string sub = _ctx.SessionDeadline.HasValue && (_ctx.CurrentState is "on" or "starting")
-            ? I18n.Format("Session until {0:HH:mm} · {1} min left", "Сессия до {0:HH:mm} · осталось {1} мин", _ctx.SessionDeadline.Value, Math.Max(0, (int)Math.Ceiling((_ctx.SessionDeadline.Value - DateTime.Now).TotalMinutes)))
+            ? I18n.Format(
+                "Session until {0:HH:mm} · {1} min left",
+                "Сессия до {0:HH:mm} · осталось {1} мин",
+                _ctx.SessionDeadline.Value,
+                Math.Max(0, (int)Math.Ceiling((_ctx.SessionDeadline.Value - DateTime.Now).TotalMinutes)))
             : _ctx.CurrentState == "on" ? I18n.Format("Port 127.0.0.1:{0} · Tunnel active", "Порт 127.0.0.1:{0} · Туннель активен", _ctx.Config.Port)
-            : _ctx.CurrentState == "starting" ? I18n.T("Connecting to the server…", "Подключение к серверу…") : I18n.T("Turn on MCP using the toggle above", "Включите MCP тумблером вверху");
+            : _ctx.CurrentState == "starting" ? I18n.T("Connecting to the server…", "Подключение к серверу…")
+            : I18n.T("Turn on MCP using the toggle above", "Включите MCP тумблером вверху");
         DrawFitted(g, sub, PanelTypography.Get(12.5f), TextSec, new RectangleF(r.X + 50, r.Y + 35, r.Width - 88, 21));
         Theme.DrawIcon(g, _statusExpanded ? IconKind.ChevronUp : IconKind.ChevronDown, new RectangleF(r.Right - 29, r.Y + 38, 14, 14), Theme.TextTertiary);
         _tips.Add((new RectangleF(r.X, r.Y, r.Width, 70), I18n.T("Session timers and active grants", "Таймер сессии и активные гранты")));
@@ -556,7 +601,9 @@ internal sealed partial class TrayPopupForm : Form
             float w = (r.Width - 48) / 3;
             SessionButton(g, new RectangleF(r.X + 16, r.Y + 80, w, 30), I18n.T("For 30 min", "На 30 мин"), () => _ctx.StartServerFromUi(30));
             SessionButton(g, new RectangleF(r.X + 24 + w, r.Y + 80, w, 30), I18n.T("For 1 hour", "На 1 час"), () => _ctx.StartServerFromUi(60));
-            SessionButton(g, new RectangleF(r.X + 32 + 2 * w, r.Y + 80, w, 30), I18n.Format("Grants: {0}", "Гранты: {0}", _ctx.ActiveGrantsCount), () => { Close(); _ctx.OpenSettingsWindow("approvals"); });
+            SessionButton(g, new RectangleF(r.X + 32 + 2 * w, r.Y + 80, w, 30),
+                I18n.Format("Grants: {0}", "Гранты: {0}", _ctx.ActiveGrantsCount),
+                () => { Close(); _ctx.OpenSettingsWindow("approvals"); });
         }
         _hits.Add((new RectangleF(r.X, r.Y, r.Width, 70), () => ChangeView(() => _statusExpanded = !_statusExpanded)));
     }
@@ -568,8 +615,10 @@ internal sealed partial class TrayPopupForm : Form
         {
             Wash(g, r, Theme.Accent, 20);
             Theme.DrawIconTile(g, new RectangleF(r.X + (r.Width - 52) / 2, r.Y + 22, 52, 52), IconKind.Clock, Theme.Accent, 26, 16);
-            Theme.DrawText(g, I18n.T("No current task", "Нет текущей задачи"), PanelTypography.Get(14.5f, true), TextPri, new RectangleF(r.X + 16, r.Y + 86, r.Width - 32, 23), StringAlignment.Center);
-            Theme.DrawText(g, I18n.T("Waiting for requests from the AI agent", "Ожидаем запросы от AI-агента"), PanelTypography.Get(13.5f), TextSec, new RectangleF(r.X + 16, r.Y + 110, r.Width - 32, 22), StringAlignment.Center);
+            Theme.DrawText(g, I18n.T("No current task", "Нет текущей задачи"),
+                PanelTypography.Get(14.5f, true), TextPri, new RectangleF(r.X + 16, r.Y + 86, r.Width - 32, 23), StringAlignment.Center);
+            Theme.DrawText(g, I18n.T("Waiting for requests from the AI agent", "Ожидаем запросы от AI-агента"),
+                PanelTypography.Get(13.5f), TextSec, new RectangleF(r.X + 16, r.Y + 110, r.Width - 32, 22), StringAlignment.Center);
             var link = new RectangleF(r.X + (r.Width - 180) / 2, r.Y + 140, 180, 22);
             Theme.DrawText(g, I18n.T("Call history", "История вызовов"), PanelTypography.Get(12.5f, true), Theme.AccentText, link, StringAlignment.Center);
             _hits.Add((link, () => ChangeView(() => _recentExpanded = true)));
@@ -590,7 +639,8 @@ internal sealed partial class TrayPopupForm : Form
                 Theme.FillRound(g, pill, 8f, sel ? Theme.AccentSubtle : Theme.SurfaceRaised);
                 Theme.StrokeRound(g, pill, 8f, sel ? Theme.Accent : Theme.Border);
                 Theme.DrawStatusDot(g, new PointF(pill.X + 12f, pill.Y + 12f), 3.5f, sel ? Theme.Success : Theme.TextTertiary, halo: sel);
-                DrawFitted(g, t.AgentName, PanelTypography.Get(11.5f, sel), sel ? TextPri : TextSec, new RectangleF(pill.X + 22f, pill.Y + 2f, pill.Width - 28f, 20f));
+                DrawFitted(g, t.AgentName, PanelTypography.Get(11.5f, sel), sel ? TextPri : TextSec,
+                    new RectangleF(pill.X + 22f, pill.Y + 2f, pill.Width - 28f, 20f));
                 string capturedId = t.AgentId;
                 _hits.Add((pill, () => { _ctx.SelectedAgentId = capturedId; Invalidate(); }));
                 _tips.Add((pill, $"{t.AgentName}: {t.Title}"));
@@ -620,7 +670,8 @@ internal sealed partial class TrayPopupForm : Form
         Theme.FillRound(g, badgeRect, 10f, isTaskDone ? Theme.SuccessSubtle : Theme.AccentSubtle);
         Theme.StrokeRound(g, badgeRect, 10f, Theme.WithAlpha(taskAccent, 95));
         Theme.DrawStatusDot(g, new PointF(badgeRect.X + 10f, badgeRect.Y + 10f), 3f, taskAccent, halo: !isTaskDone);
-        Theme.DrawText(g, statusBadge, badgeFont, isTaskDone ? Theme.SuccessText : Theme.AccentText, new RectangleF(badgeRect.X + 17f, badgeRect.Y + 2f, badgeRect.Width - 20f, 16f));
+        Theme.DrawText(g, statusBadge, badgeFont, isTaskDone ? Theme.SuccessText : Theme.AccentText,
+            new RectangleF(badgeRect.X + 17f, badgeRect.Y + 2f, badgeRect.Width - 20f, 16f));
 
         string elapsed = _ctx.TaskStartedAt.HasValue
             ? FormatElapsed(_ctx.TaskStartedAt.Value, isTaskDone ? _ctx.TaskCompletedAt : null)
@@ -643,7 +694,8 @@ internal sealed partial class TrayPopupForm : Form
         var arrowBtn = new RectangleF(r.Right - 62f, headerY + 10f, 24f, 24f);
         bool arrowHov = arrowBtn.Contains(mp);
         if (arrowHov) Theme.FillRound(g, arrowBtn, 6f, Theme.SurfaceHover);
-        Theme.DrawIcon(g, _taskExpanded ? IconKind.ChevronUp : IconKind.ChevronDown, new RectangleF(arrowBtn.X + 5f, arrowBtn.Y + 5f, 14f, 14f), arrowHov ? TextPri : Theme.TextTertiary, 1.7f);
+        Theme.DrawIcon(g, _taskExpanded ? IconKind.ChevronUp : IconKind.ChevronDown,
+            new RectangleF(arrowBtn.X + 5f, arrowBtn.Y + 5f, 14f, 14f), arrowHov ? TextPri : Theme.TextTertiary, 1.7f);
 
         // Task title (primary line) + live current step (secondary line)
         DrawFitted(g, _ctx.TaskTitle, PanelTypography.Get(13.5f, true), TextPri, new RectangleF(r.X + 60, headerY + 35, r.Width - 76, 21f));
@@ -684,7 +736,9 @@ internal sealed partial class TrayPopupForm : Form
             Theme.FillRound(g, curBox, 9f, Theme.SurfaceRaised);
             Theme.StrokeRound(g, curBox, 9f, Theme.Border);
             Theme.DrawStatusDot(g, new PointF(curBox.X + 12f, curBox.Y + 13f), 3f, taskAccent, halo: !isTaskDone);
-            Theme.DrawText(g, isTaskDone ? I18n.T("RESULT", "ИТОГ") : I18n.T("NOW WORKING ON", "СЕЙЧАС ДЕЛАЕТ"), PanelTypography.Get(10f, true), Theme.TextTertiary, new RectangleF(curBox.X + 22f, curBox.Y + 5f, curBox.Width - 32f, 15f));
+            Theme.DrawText(g, isTaskDone ? I18n.T("RESULT", "ИТОГ") : I18n.T("NOW WORKING ON", "СЕЙЧАС ДЕЛАЕТ"),
+                PanelTypography.Get(10f, true), Theme.TextTertiary,
+                new RectangleF(curBox.X + 22f, curBox.Y + 5f, curBox.Width - 32f, 15f));
             var curLines = WrapLines(g, _ctx.TaskCurrent, PanelTypography.Get(12f), curBox.Width - 24f, 2);
             float cy = curBox.Y + 23f;
             foreach (string cl in curLines)
@@ -703,11 +757,13 @@ internal sealed partial class TrayPopupForm : Form
             string hdr = done
                 ? I18n.Format("DONE ({0})", "ГОТОВО ({0})", rows.Count)
                 : I18n.Format("NEXT ({0})", "ДАЛЕЕ ({0})", rows.Count);
-            Theme.DrawText(g, hdr, PanelTypography.Get(10.5f, true), done ? Theme.SuccessText : Theme.TextTertiary, new RectangleF(r.X + 16, y, r.Width - 32, 20));
+            Theme.DrawText(g, hdr, PanelTypography.Get(10.5f, true), done ? Theme.SuccessText : Theme.TextTertiary,
+                new RectangleF(r.X + 16, y, r.Width - 32, 20));
             y += 22f;
             foreach (string t in rows.Take(4))
             {
-                Theme.DrawIcon(g, done ? IconKind.Check : IconKind.ChevronRight, new RectangleF(r.X + 16, y + 3, 14, 14), done ? Theme.Success : Theme.TextTertiary, 1.7f);
+                Theme.DrawIcon(g, done ? IconKind.Check : IconKind.ChevronRight, new RectangleF(r.X + 16, y + 3, 14, 14),
+                    done ? Theme.Success : Theme.TextTertiary, 1.7f);
                 DrawFitted(g, t, PanelTypography.Get(12f), done ? TextSec : TextPri, new RectangleF(r.X + 36, y, r.Width - 52, 20));
                 y += 22f;
             }
@@ -716,7 +772,12 @@ internal sealed partial class TrayPopupForm : Form
         Rows(_ctx.TaskDone, true);
         Rows(_ctx.TaskNext, false);
         if (_ctx.TaskDone?.Count > 4 || _ctx.TaskNext?.Count > 4)
-            DrawFitted(g, I18n.Format("+{0} more steps", "Ещё шагов: {0}", Math.Max(0, (_ctx.TaskDone?.Count ?? 0) - 4) + Math.Max(0, (_ctx.TaskNext?.Count ?? 0) - 4)), PanelTypography.Get(11.5f), Theme.TextTertiary, new RectangleF(r.X + 16, y, r.Width - 32, 20));
+            DrawFitted(g,
+                I18n.Format(
+                    "+{0} more steps",
+                    "Ещё шагов: {0}",
+                    Math.Max(0, (_ctx.TaskDone?.Count ?? 0) - 4) + Math.Max(0, (_ctx.TaskNext?.Count ?? 0) - 4)),
+                PanelTypography.Get(11.5f), Theme.TextTertiary, new RectangleF(r.X + 16, y, r.Width - 32, 20));
     }
 
     private static string HoldStandbyTooltip() => I18n.T(
@@ -726,7 +787,9 @@ internal sealed partial class TrayPopupForm : Form
     private static List<string> WrapLines(Graphics g, string text, Font font, float maxWidth, int maxLines, bool showTail = false)
         => WrapLinesWithTruncation(g, text, font, maxWidth, maxLines, out _, showTail);
 
-    private static List<string> WrapLinesWithTruncation(Graphics g, string text, Font font, float maxWidth, int maxLines, out bool truncated, bool showTail = false, bool preserveNewlines = false)
+    private static List<string> WrapLinesWithTruncation(
+        Graphics g, string text, Font font, float maxWidth, int maxLines, out bool truncated,
+        bool showTail = false, bool preserveNewlines = false)
     {
         truncated = false;
         string normalized = (text ?? "").Replace("\r", "");
@@ -788,13 +851,6 @@ internal sealed partial class TrayPopupForm : Form
         return head;
     }
 
-    private IReadOnlyList<ChatHistoryItem> VisibleChatItems()
-    {
-        // When the chat composer is collapsed, hide the dialogue feed completely so the user can collapse chat out of sight.
-        if (!_composerOpen || _ctx.ChatHistory.Count == 0) return Array.Empty<ChatHistoryItem>();
-        return _ctx.ChatHistory.TakeLast(5).ToList();
-    }
-
     private (List<string> Lines, bool Expandable, bool Expanded) LayoutChatBubble(Graphics g, ChatHistoryItem item, Font textFont, float maxTextW)
     {
         bool expanded = _expandedChatIds.Contains(item.Id);
@@ -805,49 +861,29 @@ internal sealed partial class TrayPopupForm : Form
         return (full, true, true);
     }
 
-    private float MeasureChatFeedHeight()
-    {
-        var items = VisibleChatItems();
-        if (items.Count == 0) return 0f;
-        using var bmp = new Bitmap(1, 1);
-        using var g = Graphics.FromImage(bmp);
-        float cardW = PanelWidth - 28f;
-        float maxTextW = cardW - 96f;
-        var textFont = PanelTypography.Get(12f);
-        float total = 10f; // top padding
-        for (int i = 0; i < items.Count; i++)
-        {
-            var (lines, expandable, _) = LayoutChatBubble(g, items[i], textFont, maxTextW);
-            bool isOwner = items[i].Role == "owner";
-            float expandH = expandable ? 16f : 0f;
-            float bubbleH = isOwner
-                ? 7f + lines.Count * 17f + 15f + 6f
-                : 7f + 15f + lines.Count * 17f + expandH + 7f;
-            total += bubbleH;
-            if (i < items.Count - 1) total += 7f;
-        }
-        return total + 10f; // bottom spacing + divider
-    }
-
     private float DrawChatFeed(Graphics g, RectangleF r, float curY)
     {
-        var items = VisibleChatItems();
-        if (items.Count == 0) return curY;
+        float page = MeasureChatFeedHeight();
+        if (page <= 0f) return curY;
 
-        float maxBubbleW = r.Width - 74f;
-        float maxTextW = maxBubbleW - 22f;
+        float top = curY;
+        var view = new RectangleF(r.X + 4f, top, r.Width - 8f, page);
+        var clip = g.Save();
+        g.SetClip(view, CombineMode.Intersect);
+        int hitStart = _hits.Count, tipStart = _tips.Count;
+        float maxBubbleW = r.Width - 78f;
         var textFont = PanelTypography.Get(12f);
         var metaFont = PanelTypography.Get(10.5f, true);
         var timeFont = PanelTypography.Get(10f);
         var linkFont = PanelTypography.Get(10.5f, true);
         PointF mp = BodyMousePos;
 
-        curY += 10f;
-        for (int i = 0; i < items.Count; i++)
+        foreach (var row in _agentChatRows)
         {
-            var item = items[i];
+            curY = top + row.Top - _agentChatScroll;
+            if (curY + row.Height <= view.Top || curY >= view.Bottom) continue;
+            var (item, lines, expandable, expanded, _, bubbleH) = row;
             bool isOwner = item.Role == "owner";
-            var (lines, expandable, expanded) = LayoutChatBubble(g, item, textFont, maxTextW);
 
             float textMaxLineW = 0f;
             foreach (string ln in lines)
@@ -866,9 +902,8 @@ internal sealed partial class TrayPopupForm : Form
                 float footW = Theme.MeasureText(g, foot, timeFont).Width;
                 float bottomNeedW = footW + (expandable ? toggleW + 14f : 0f);
                 float bubbleW = Math.Clamp(Math.Max(textMaxLineW, bottomNeedW) + 24f, 118f, maxBubbleW);
-                float bubbleH = 7f + lines.Count * 17f + 15f + 6f;
-                var bubble = new RectangleF(r.Right - 12f - bubbleW, curY, bubbleW, bubbleH);
-                bool bHov = expandable && bubble.Contains(mp);
+                var bubble = new RectangleF(r.Right - 20f - bubbleW, curY, bubbleW, bubbleH);
+                bool bHov = expandable && view.Contains(mp) && bubble.Contains(mp);
 
                 Theme.FillRound(g, bubble, 11f, Theme.AccentSubtle);
                 Theme.StrokeRound(g, bubble, 11f, Theme.WithAlpha(Theme.Accent, bHov ? 175 : 95));
@@ -886,21 +921,19 @@ internal sealed partial class TrayPopupForm : Form
                 if (expandable)
                 {
                     string cid = item.Id;
-                    _hits.Add((bubble, () => { if (!_expandedChatIds.Add(cid)) _expandedChatIds.Remove(cid); ReflowPanel(); Invalidate(); }));
+                    _hits.Add((RectangleF.Intersect(bubble, view), () => ToggleAgentChatBubble(cid)));
                 }
-                _tips.Add((bubble, WrapTooltipText(I18n.T("You: ", "Вы: ") + item.Text)));
-                curY += bubbleH;
+                _tips.Add((RectangleF.Intersect(bubble, view), WrapTooltipText(I18n.T("You: ", "Вы: ") + item.Text)));
             }
             else
             {
                 string sender = string.IsNullOrWhiteSpace(item.Agent) ? I18n.T("Agent", "Агент") : item.Agent;
                 string timeText = RelativeTime(item.Ts);
-                float headerW = Theme.MeasureText(g, sender, metaFont).Width + (string.IsNullOrEmpty(timeText) ? 0f : Theme.MeasureText(g, timeText, timeFont).Width + 14f);
+                float headerW = Theme.MeasureText(g, sender, metaFont).Width
+                    + (string.IsNullOrEmpty(timeText) ? 0f : Theme.MeasureText(g, timeText, timeFont).Width + 14f);
                 float bubbleW = Math.Clamp(Math.Max(Math.Max(textMaxLineW, headerW), toggleW) + 24f, 128f, maxBubbleW);
-                float expandH = expandable ? 16f : 0f;
-                float bubbleH = 7f + 15f + lines.Count * 17f + expandH + 7f;
                 var bubble = new RectangleF(r.X + 12f, curY, bubbleW, bubbleH);
-                bool bHov = expandable && bubble.Contains(mp);
+                bool bHov = expandable && view.Contains(mp) && bubble.Contains(mp);
 
                 Theme.FillRound(g, bubble, 11f, bHov ? Theme.SurfaceHover : Theme.SurfaceRaised);
                 Theme.StrokeRound(g, bubble, 11f, bHov ? Theme.BorderStrong : Theme.Border);
@@ -908,7 +941,8 @@ internal sealed partial class TrayPopupForm : Form
                 float timeW = string.IsNullOrEmpty(timeText) ? 0f : Theme.MeasureText(g, timeText, timeFont).Width + 6f;
                 Theme.DrawText(g, sender, metaFont, Theme.SuccessText, new RectangleF(bubble.X + 11f, bubble.Y + 6f, bubble.Width - 22f - timeW, 15f));
                 if (!string.IsNullOrEmpty(timeText))
-                    Theme.DrawText(g, timeText, timeFont, Theme.TextTertiary, new RectangleF(bubble.Right - 11f - timeW, bubble.Y + 6f, timeW, 15f), StringAlignment.Far);
+                    Theme.DrawText(g, timeText, timeFont, Theme.TextTertiary,
+                        new RectangleF(bubble.Right - 11f - timeW, bubble.Y + 6f, timeW, 15f), StringAlignment.Far);
 
                 float ty = bubble.Y + 22f;
                 foreach (string ln in lines)
@@ -920,19 +954,17 @@ internal sealed partial class TrayPopupForm : Form
                 {
                     Theme.DrawText(g, toggleText, linkFont, Theme.AccentText, new RectangleF(bubble.X + 11f, ty + 2f, bubble.Width - 22f, 15f));
                     string cid = item.Id;
-                    _hits.Add((bubble, () => { if (!_expandedChatIds.Add(cid)) _expandedChatIds.Remove(cid); ReflowPanel(); Invalidate(); }));
+                    _hits.Add((RectangleF.Intersect(bubble, view), () => ToggleAgentChatBubble(cid)));
                 }
-                _tips.Add((bubble, WrapTooltipText(sender + ": " + item.Text)));
-                curY += bubbleH;
+                _tips.Add((RectangleF.Intersect(bubble, view), WrapTooltipText(sender + ": " + item.Text)));
             }
-
-            if (i < items.Count - 1) curY += 7f;
         }
 
-        curY += 8f;
+        g.Restore(clip);
+        DrawAgentChatScroll(g, view, hitStart, tipStart);
         using var divPen = new Pen(Theme.Divider);
-        g.DrawLine(divPen, r.X + 14f, curY, r.Right - 14f, curY);
-        return curY + 2f;
+        g.DrawLine(divPen, r.X + 14f, view.Bottom - 1f, r.Right - 14f, view.Bottom - 1f);
+        return view.Bottom;
     }
 
     private void DrawComposerCard(Graphics g, RectangleF r)
@@ -954,9 +986,8 @@ internal sealed partial class TrayPopupForm : Form
             Theme.DrawIcon(g, IconKind.Edit, new RectangleF(r.X + 14, curY + 11, 15, 15), Theme.AccentText, 1.7f);
             Theme.DrawText(g, I18n.T("Agent chat", "Чат с агентом"), PanelTypography.Get(13f, true), TextPri, new RectangleF(r.X + 35, curY + 7, 132, 22));
 
-            string targetName = _composerTargetAll || string.IsNullOrWhiteSpace(_ctx.TaskAgent)
-                ? I18n.T("All agents", "Всем агентам")
-                : _ctx.TaskAgent;
+            string target = AgentChatTarget;
+            string targetName = target == "*" ? I18n.T("Any agent", "Любому агенту") : target;
             var targetFont = PanelTypography.Get(11f, true);
             float targetW = Math.Clamp(Theme.MeasureText(g, targetName, targetFont).Width + 32f, 82f, 170f);
             var targetRect = new RectangleF(r.Right - 44f - targetW, curY + 6f, targetW, 24f);
@@ -965,8 +996,10 @@ internal sealed partial class TrayPopupForm : Form
             Theme.StrokeRound(g, targetRect, 7f, targetHov ? Theme.BorderStrong : Theme.Border);
             Theme.DrawIcon(g, IconKind.User, new RectangleF(targetRect.X + 8f, targetRect.Y + 6f, 12f, 12f), Theme.AccentText, 1.6f);
             Theme.DrawText(g, targetName, targetFont, TextPri, new RectangleF(targetRect.X + 24f, targetRect.Y + 3f, targetRect.Width - 30f, 18f));
-            _hits.Add((targetRect, () => { _composerTargetAll = !_composerTargetAll; Invalidate(); }));
-            _tips.Add((targetRect, I18n.T("Recipient: click to switch between current agent and all agents", "Получатель: нажмите, чтобы переключить — текущему агенту или всем")));
+            _hits.Add((targetRect, ToggleAgentChatTarget));
+            _tips.Add((targetRect, I18n.T(
+                "The draft keeps this recipient. Click to switch between the current agent and any agent.",
+                "Черновик сохраняет получателя. Нажмите, чтобы переключить между текущим и любым агентом.")));
 
             var collapseRect = new RectangleF(r.Right - 36f, curY + 5f, 26f, 26f);
             bool colHov = collapseRect.Contains(mp);
@@ -1030,10 +1063,10 @@ internal sealed partial class TrayPopupForm : Form
             string subText;
             Color titleCol = TextPri;
             Color subCol = TextSec;
-            if (DateTime.Now < _composerFeedbackUntil && !string.IsNullOrEmpty(_composerFeedback))
+            if (DateTime.Now < _agentChatFeedbackUntil && !string.IsNullOrEmpty(_agentChatFeedback))
             {
-                titleText = _composerFeedback;
-                titleCol = Theme.SuccessText;
+                titleText = _agentChatFeedback;
+                titleCol = _agentChatSendFailed ? Theme.WarningText : Theme.SuccessText;
                 subText = I18n.T("Click to open chat", "Нажмите, чтобы открыть чат");
             }
             else if (hasQueued && lastMsg != null)
@@ -1081,7 +1114,8 @@ internal sealed partial class TrayPopupForm : Form
                 Theme.StrokeRound(g, holdRect, 8f, holdOn ? Theme.Success : (holdHov ? Theme.BorderStrong : Theme.Border));
                 Theme.DrawIcon(g, IconKind.Clock, new RectangleF(holdRect.X + 8f, holdRect.Y + 7.5f, 13f, 13f), holdOn ? Theme.Success : TextSec, 1.7f);
                 string pillText = holdOn ? I18n.T("5m · ON", "5м · ВКЛ") : I18n.T("5 min", "5 мин");
-                Theme.DrawText(g, pillText, PanelTypography.Get(11f, holdOn), holdOn ? Theme.SuccessText : TextSec, new RectangleF(holdRect.X + 24f, holdRect.Y + 4f, holdRect.Width - 28f, 20f));
+                Theme.DrawText(g, pillText, PanelTypography.Get(11f, holdOn), holdOn ? Theme.SuccessText : TextSec,
+                    new RectangleF(holdRect.X + 24f, holdRect.Y + 4f, holdRect.Width - 28f, 20f));
                 _hits.Add((holdRect, () => { _ = _ctx.SetHoldAfterTaskAsync(!holdOn); Invalidate(); }));
                 _tips.Add((holdRect, HoldStandbyTooltip()));
                 rightCursor = holdRect.X - 6f;
@@ -1097,8 +1131,12 @@ internal sealed partial class TrayPopupForm : Form
                 var badgeRect = new RectangleF(rightCursor - countBadgeW, curY + 18f, countBadgeW, 22f);
                 Theme.FillRound(g, badgeRect, 11f, Theme.AccentSubtle);
                 Theme.StrokeRound(g, badgeRect, 11f, Theme.WithAlpha(Theme.Accent, 95));
-                Theme.DrawText(g, chatCount > 99 ? "99+" : chatCount.ToString(), PanelTypography.Get(10.5f, true), Theme.AccentText, badgeRect, StringAlignment.Center);
-                _tips.Add((badgeRect, I18n.Format("Chat history: {0} messages · click to open", "История чата: сообщений {0} · нажмите, чтобы открыть", chatCount)));
+                Theme.DrawText(g, chatCount > 99 ? "99+" : chatCount.ToString(), PanelTypography.Get(10.5f, true), Theme.AccentText,
+                    badgeRect, StringAlignment.Center);
+                _tips.Add((badgeRect, I18n.Format(
+                    "Chat history: {0} messages · click to open",
+                    "История чата: сообщений {0} · нажмите, чтобы открыть",
+                    chatCount)));
                 rightCursor = badgeRect.X - 6f;
             }
 
@@ -1113,41 +1151,14 @@ internal sealed partial class TrayPopupForm : Form
                 _tips.Add((cancelRect, I18n.T("Cancel queued message", "Отменить сообщение в очереди")));
             }
 
-            _hits.Add((rowHit, () => ChangeView(() => _composerOpen = true)));
+            _hits.Add((rowHit, OpenAgentChat));
             return;
         }
 
-        // 4. Expanded inline composer (multiline input box + clean action bar)
-        var inputBox = new RectangleF(r.X + 12f, curY + 8f, r.Width - 24f, 62f);
-        Theme.FillRound(g, inputBox, 10f, Theme.Bg0);
-        Theme.StrokeRound(g, inputBox, 10f, Theme.Accent, 1.3f);
-
-        var inputFont = PanelTypography.Get(12.5f);
-        if (string.IsNullOrEmpty(_composerText))
-        {
-            Theme.DrawText(g, I18n.T("Write an instruction for the agent…", "Напишите указание агенту…"), inputFont, Theme.TextTertiary, new RectangleF(inputBox.X + 12f, inputBox.Y + 10f, inputBox.Width - 24f, 20f));
-            Theme.DrawText(g, I18n.T("Enter to send · Ctrl+V to paste", "Enter — отправить · Ctrl+V — вставить"), PanelTypography.Get(10f), Theme.TextDisabled, new RectangleF(inputBox.X + 12f, inputBox.Bottom - 20f, inputBox.Width - 24f, 15f), StringAlignment.Far);
-        }
-        else
-        {
-            var inputLines = WrapLines(g, _composerText, inputFont, inputBox.Width - 28f, 3, showTail: true);
-            float iy = inputBox.Y + 7f;
-            float lastLineW = 0f;
-            for (int i = 0; i < inputLines.Count; i++)
-            {
-                string ln = inputLines[i];
-                Theme.DrawText(g, ln, inputFont, TextPri, new RectangleF(inputBox.X + 12f, iy, inputBox.Width - 24f, 17f));
-                if (i == inputLines.Count - 1) lastLineW = Theme.MeasureText(g, ln, inputFont).Width;
-                else iy += 16f;
-            }
-            float caretX = Math.Min(inputBox.Right - 12f, inputBox.X + 10f + lastLineW);
-            using var caretPen = new Pen(Theme.AccentHover, 1.6f);
-            g.DrawLine(caretPen, caretX, iy + 2f, caretX, iy + 15f);
-        }
-
-        // Bottom controls row
-        float btnY = inputBox.Bottom + 8f;
-        bool hasText = !string.IsNullOrWhiteSpace(_composerText);
+        var inputBox = DrawAgentChatInput(g, r, curY);
+        _hits.Add((inputBox, () => { _agentChatFocusPending = true; Invalidate(); }));
+        float btnY = inputBox.Bottom + 22f;
+        bool hasText = AgentChatCanSend;
 
         if (standbyEnabled)
         {
@@ -1160,7 +1171,8 @@ internal sealed partial class TrayPopupForm : Form
             Theme.FillRound(g, holdBtn, 8f, expHoldOn ? Theme.SuccessSubtle : (holdHov ? Theme.SurfaceHover : Theme.SurfaceRaised));
             Theme.StrokeRound(g, holdBtn, 8f, expHoldOn ? Theme.Success : (holdHov ? Theme.BorderStrong : Theme.Border));
             Theme.DrawIcon(g, IconKind.Clock, new RectangleF(holdBtn.X + 10f, holdBtn.Y + 9f, 14f, 14f), expHoldOn ? Theme.Success : TextSec, 1.7f);
-            Theme.DrawText(g, holdBtnText, holdFont, expHoldOn ? Theme.SuccessText : TextSec, new RectangleF(holdBtn.X + 28f, holdBtn.Y + 6f, holdBtn.Width - 34f, 20f));
+            Theme.DrawText(g, holdBtnText, holdFont, expHoldOn ? Theme.SuccessText : TextSec,
+                new RectangleF(holdBtn.X + 28f, holdBtn.Y + 6f, holdBtn.Width - 34f, 20f));
             _hits.Add((holdBtn, () => { _ = _ctx.SetHoldAfterTaskAsync(!expHoldOn); Invalidate(); }));
             _tips.Add((holdBtn, HoldStandbyTooltip()));
         }
@@ -1178,7 +1190,9 @@ internal sealed partial class TrayPopupForm : Form
             8f,
             icon: IconKind.Stop);
         _hits.Add((stopSendRect, () => SubmitComposerMessage(stopCommand: true)));
-        _tips.Add((stopSendRect, I18n.T("Stop the currently running command and deliver this message immediately", "Остановить текущую команду и сразу передать это сообщение")));
+        _tips.Add((stopSendRect, I18n.T(
+            "Stop the currently running command and deliver this message immediately",
+            "Остановить текущую команду и сразу передать это сообщение")));
 
         Theme.DrawButton(
             g,
@@ -1190,20 +1204,25 @@ internal sealed partial class TrayPopupForm : Form
             8f,
             icon: IconKind.ChevronRight);
         _hits.Add((sendRect, () => SubmitComposerMessage(stopCommand: false)));
-        _tips.Add((sendRect, I18n.T("Deliver this message right away (any running command moves to background)", "Сразу передать сообщение агенту (если идёт команда, она уйдёт в фон)")));
+        _tips.Add((sendRect, I18n.T(
+            "Deliver this message right away (any running command moves to background)",
+            "Сразу передать сообщение агенту (если идёт команда, она уйдёт в фон)")));
     }
 
     private void DrawLatestCard(Graphics g, RectangleF r)
     {
         Surface(g, r);
-        Theme.DrawText(g, I18n.T("Latest event", "Последнее событие"), PanelTypography.Get(13.5f, true), TextPri, new RectangleF(r.X + 16, r.Y + 10, r.Width - 150, 24));
+        Theme.DrawText(g, I18n.T("Latest event", "Последнее событие"), PanelTypography.Get(13.5f, true), TextPri,
+            new RectangleF(r.X + 16, r.Y + 10, r.Width - 150, 24));
         var history = new RectangleF(r.Right - 120, r.Y + 10, 104, 24);
         Theme.DrawText(g, I18n.T("Show all", "Показать все"), PanelTypography.Get(12.5f, true), Theme.AccentText, history, StringAlignment.Far);
         _hits.Add((history, () => ChangeView(() => _recentExpanded = true)));
         var ev = _ctx.LastEvent;
         if (ev == null)
         {
-            Theme.DrawText(g, I18n.T("No calls in this session yet", "Пока нет вызовов в этой сессии"), PanelTypography.Get(13.5f), TextSec, new RectangleF(r.X + 16, r.Y + 48, r.Width - 32, 24)); return;
+            Theme.DrawText(g, I18n.T("No calls in this session yet", "Пока нет вызовов в этой сессии"), PanelTypography.Get(13.5f), TextSec,
+                new RectangleF(r.X + 16, r.Y + 48, r.Width - 32, 24));
+            return;
         }
         var (_, headline, _) = EventHumanizer.Format(ev);
         if (string.IsNullOrWhiteSpace(ev.Note)) headline = ToolTitle(ev.Tool);
@@ -1212,7 +1231,8 @@ internal sealed partial class TrayPopupForm : Form
         string original = ev.Tool + " · " + (!string.IsNullOrWhiteSpace(ev.Cmd) ? ev.Cmd : !string.IsNullOrWhiteSpace(ev.Path) ? ev.Path : ev.Detail);
         DrawFitted(g, original.TrimEnd(' ', '·'), PanelTypography.Get(11.5f), TextSec, new RectangleF(r.X + 48, r.Y + 65, r.Width - 64, 20));
         _tips.Add((r, original));
-        if (ev.Status is "running" or "pending") UiAnimationClock.DrawMarquee(g, new RectangleF(r.X + 16, r.Bottom - 6, r.Width - 32, 2), Theme.AccentHover, _motion.Seconds);
+        if (ev.Status is "running" or "pending")
+            UiAnimationClock.DrawMarquee(g, new RectangleF(r.X + 16, r.Bottom - 6, r.Width - 32, 2), Theme.AccentHover, _motion.Seconds);
         string meta = RelativeTime(ev.Ts);
         if (!string.IsNullOrEmpty(meta)) meta += " · ";
         Theme.DrawText(g, meta, PanelTypography.Get(12.5f), Theme.TextTertiary, new RectangleF(r.X + 48, r.Y + 88, r.Width - 64, 20));
@@ -1233,7 +1253,8 @@ internal sealed partial class TrayPopupForm : Form
         if (_ctx.MissedCount > 0)
         {
             var missed = new RectangleF(PanelWidth - 206, y, 188, 34);
-            Theme.DrawText(g, I18n.Format("Missed · {0}", "Пропущенные · {0}", _ctx.MissedCount), PanelTypography.Get(12.5f, true), Theme.Warning, missed, StringAlignment.Far);
+            Theme.DrawText(g, I18n.Format("Missed · {0}", "Пропущенные · {0}", _ctx.MissedCount),
+                PanelTypography.Get(12.5f, true), Theme.Warning, missed, StringAlignment.Far);
             _hits.Add((missed, () => { Close(); _ctx.OpenMissedRequestsWindow(); }));
         }
         y += 50;
@@ -1242,7 +1263,9 @@ internal sealed partial class TrayPopupForm : Form
         Surface(g, card);
         if (events.Count == 0)
         {
-            Theme.DrawText(g, I18n.T("No calls in this session yet", "Пока нет вызовов в этой сессии"), PanelTypography.Get(13.5f), TextSec, card, StringAlignment.Center); return;
+            Theme.DrawText(g, I18n.T("No calls in this session yet", "Пока нет вызовов в этой сессии"), PanelTypography.Get(13.5f), TextSec,
+                card, StringAlignment.Center);
+            return;
         }
         for (int i = 0; i < events.Count; i++)
         {
@@ -1251,13 +1274,21 @@ internal sealed partial class TrayPopupForm : Form
             var (icon, tint) = ToolVisual(ev.Tool);
             Theme.DrawIconTile(g, new RectangleF(30, ry + 17, 36, 36), icon, tint);
             DrawFitted(g, ToolTitle(ev.Tool), PanelTypography.Get(13.5f, true), TextPri, new RectangleF(80, ry + 12, PanelWidth - 298, 23));
-            string detail = !string.IsNullOrWhiteSpace(ev.Note) ? ev.Note : !string.IsNullOrWhiteSpace(ev.Path) ? ev.Path : !string.IsNullOrWhiteSpace(ev.Cmd) ? ev.Cmd : ev.Detail;
+            string detail = !string.IsNullOrWhiteSpace(ev.Note) ? ev.Note
+                : !string.IsNullOrWhiteSpace(ev.Path) ? ev.Path
+                : !string.IsNullOrWhiteSpace(ev.Cmd) ? ev.Cmd
+                : ev.Detail;
             DrawFitted(g, detail, PanelTypography.Get(12.5f), TextSec, new RectangleF(80, ry + 36, PanelWidth - 298, 21));
-            Theme.DrawText(g, RelativeTime(ev.Ts), PanelTypography.Get(12.5f), Theme.TextTertiary, new RectangleF(PanelWidth - 208, ry + 12, 100, 23), StringAlignment.Far);
-            Theme.DrawText(g, StatusText(ev.Status), PanelTypography.Get(12.5f), StatusColor(ev.Status), new RectangleF(PanelWidth - 208, ry + 36, 100, 21), StringAlignment.Far);
+            Theme.DrawText(g, RelativeTime(ev.Ts), PanelTypography.Get(12.5f), Theme.TextTertiary,
+                new RectangleF(PanelWidth - 208, ry + 12, 100, 23), StringAlignment.Far);
+            Theme.DrawText(g, StatusText(ev.Status), PanelTypography.Get(12.5f), StatusColor(ev.Status),
+                new RectangleF(PanelWidth - 208, ry + 36, 100, 21), StringAlignment.Far);
             DrawEventStatus(g, new RectangleF(PanelWidth - 80, ry + 25, 20, 20), ev.Status);
         }
-        if (RecentCalls.Count > 9) _tips.Add((card, I18n.T("Latest 9 calls. Full history is available in the journal.", "Последние 9 вызовов. Полная история доступна в журнале.")));
+        if (RecentCalls.Count > 9)
+            _tips.Add((card, I18n.T(
+                "Latest 9 calls. Full history is available in the journal.",
+                "Последние 9 вызовов. Полная история доступна в журнале.")));
     }
 
     private static string NewInSettingsTip => I18n.T("Settings hold something new in this version", "В настройках есть новое в этой версии");
@@ -1306,15 +1337,22 @@ internal sealed partial class TrayPopupForm : Form
         Color c = _ctx.UserMessageKind == "warning" ? Theme.Warning : _ctx.UserMessageKind == "request" ? Theme.Accent : Theme.Success;
         Surface(g, r); Wash(g, r, c, 38);
         Theme.StrokeRound(g, r, 13, Theme.WithAlpha(c, 76));
-        Theme.DrawIconTile(g, new RectangleF(r.X + 14, r.Y + 12, 32, 32), _ctx.UserMessageKind == "warning" ? IconKind.Warning : _ctx.UserMessageKind == "request" ? IconKind.Info : IconKind.Check, c, 18);
-        string title = _ctx.UserMessageKind == "warning" ? I18n.T("Attention", "Обратите внимание") : _ctx.UserMessageKind == "request" ? I18n.T("Agent request", "Запрос от агента") : I18n.T("Agent message", "Сообщение от агента");
+        Theme.DrawIconTile(g, new RectangleF(r.X + 14, r.Y + 12, 32, 32),
+            _ctx.UserMessageKind == "warning" ? IconKind.Warning : _ctx.UserMessageKind == "request" ? IconKind.Info : IconKind.Check, c, 18);
+        string title = _ctx.UserMessageKind == "warning" ? I18n.T("Attention", "Обратите внимание")
+            : _ctx.UserMessageKind == "request" ? I18n.T("Agent request", "Запрос от агента")
+            : I18n.T("Agent message", "Сообщение от агента");
         if (!string.IsNullOrWhiteSpace(_ctx.UserMessageAgent)) title += " · " + _ctx.UserMessageAgent;
         if (_ctx.UserMessageTitle.Length > 0) title = _ctx.UserMessageTitle; // a notice from the app itself, not from an agent
         Theme.DrawText(g, title, PanelTypography.Get(13.5f, true), TextPri, new RectangleF(r.X + 58, r.Y + 7, r.Width - 100, 21));
 
         var lines = MessageLines(out bool expandable);
         float y = r.Y + 29;
-        foreach (string line in lines) { Theme.DrawText(g, line, PanelTypography.Get(12.5f), TextSec, new RectangleF(r.X + 58, y, r.Width - 100, 18)); y += 18; }
+        foreach (string line in lines)
+        {
+            Theme.DrawText(g, line, PanelTypography.Get(12.5f), TextSec, new RectangleF(r.X + 58, y, r.Width - 100, 18));
+            y += 18;
+        }
 
         // Register Close and Open link hits BEFORE the expandable banner hit so they always win clicks.
         var close = new RectangleF(r.Right - 34, r.Y + 8, 28, 28);
@@ -1331,11 +1369,13 @@ internal sealed partial class TrayPopupForm : Form
             using (var mb = new Bitmap(1, 1)) using (var mg = Graphics.FromImage(mb)) bw = Theme.MeasureText(mg, link.ButtonText, font).Width + 58;
             var btn = new RectangleF(r.X + 58, r.Bottom - 38, Math.Min(bw, r.Width - 100), 28);
             IconKind icon = link.Kind == "url" ? IconKind.Globe : link.Kind == "folder" || link.Reveal ? IconKind.Folder : IconKind.File;
-            Theme.DrawButton(g, btn, link.ButtonText, ButtonKind.Outline, btn.Contains(BodyMousePos) ? ButtonState.Hover : ButtonState.Normal, font, 8, icon: icon);
+            Theme.DrawButton(g, btn, link.ButtonText, ButtonKind.Outline,
+                btn.Contains(BodyMousePos) ? ButtonState.Hover : ButtonState.Normal, font, 8, icon: icon);
             _hits.Add((btn, () => { Close(); _ctx.OpenUserMessageLink(); }));
             _tips.Add((btn, WrapTooltipText(link.Target)));
             string hint = link.Kind == "url" ? new Uri(link.Target).Host : System.IO.Path.GetFileName(link.Target.TrimEnd('\\', '/'));
-            Theme.DrawText(g, hint, PanelTypography.Get(11f), Theme.TextTertiary, new RectangleF(btn.Right + 10, btn.Y + 5, Math.Max(0, r.Right - btn.Right - 54), 18));
+            Theme.DrawText(g, hint, PanelTypography.Get(11f), Theme.TextTertiary,
+                new RectangleF(btn.Right + 10, btn.Y + 5, Math.Max(0, r.Right - btn.Right - 54), 18));
         }
 
         if (expandable)
@@ -1371,17 +1411,33 @@ internal sealed partial class TrayPopupForm : Form
 
     private void SessionButton(Graphics g, RectangleF r, string text, Action action)
     {
-        var p = new PointF(_mousePos.X, _mousePos.Y + _scrollY);
+        var p = BodyMousePos;
         Theme.DrawButton(g, r, text, ButtonKind.Secondary, r.Contains(p) ? ButtonState.Hover : ButtonState.Normal, PanelTypography.Get(12.5f, true), 9);
         _hits.Add((r, () => { action(); Invalidate(); }));
     }
 
-    private static Color StatusColor(string s) => s == "done" ? Theme.Success : s is "running" or "pending" ? Theme.Warning : s is "error" or "failed" or "timeout" ? Theme.Danger : Theme.TextSecondary;
-    private static string StatusText(string s) => s == "done" ? I18n.T("Success", "Успешно") : s == "running" ? I18n.T("Running", "Выполняется") : s == "pending" ? I18n.T("Pending", "Ожидание") : s == "timeout" ? I18n.T("Timeout", "Таймаут") : s is "error" or "failed" ? I18n.T("Error", "Ошибка") : s == "denied" ? I18n.T("Denied", "Отклонено") : s;
+    private static Color StatusColor(string s) =>
+        s == "done" ? Theme.Success
+        : s is "running" or "pending" ? Theme.Warning
+        : s is "error" or "failed" or "timeout" ? Theme.Danger
+        : Theme.TextSecondary;
+    private static string StatusText(string s) =>
+        s == "done" ? I18n.T("Success", "Успешно")
+        : s == "running" ? I18n.T("Running", "Выполняется")
+        : s == "pending" ? I18n.T("Pending", "Ожидание")
+        : s == "timeout" ? I18n.T("Timeout", "Таймаут")
+        : s is "error" or "failed" ? I18n.T("Error", "Ошибка")
+        : s == "denied" ? I18n.T("Denied", "Отклонено")
+        : s;
     private static void DrawEventStatus(Graphics g, RectangleF r, string status)
     {
         Color c = StatusColor(status); Theme.FillRound(g, r, r.Width / 2, Theme.WithAlpha(c, 28));
-        Theme.DrawIcon(g, status == "done" ? IconKind.Check : status is "running" or "pending" ? IconKind.Clock : status is "error" or "failed" or "timeout" ? IconKind.Warning : IconKind.Minus, RectangleF.Inflate(r, -4, -4), c, 1.8f);
+        Theme.DrawIcon(g,
+            status == "done" ? IconKind.Check
+            : status is "running" or "pending" ? IconKind.Clock
+            : status is "error" or "failed" or "timeout" ? IconKind.Warning
+            : IconKind.Minus,
+            RectangleF.Inflate(r, -4, -4), c, 1.8f);
     }
 
     private static string ToolTitle(string tool) => tool switch
@@ -1495,26 +1551,5 @@ internal sealed partial class TrayPopupForm : Form
         Theme.StrokeRound(g, rect, Theme.RadiusSmall, hov ? Theme.BorderStrong : Theme.Border);
         Theme.DrawText(g, text, Theme.SmallStrong, TextPri, RectangleF.Inflate(rect, -4f, 0f), StringAlignment.Center);
         _hits.Add((rect, onClick));
-    }
-
-    private void DrawActionPill(Graphics g, RectangleF rect, string text, ButtonKind kind, Action onClick)
-    {
-        bool hov = rect.Contains(_mousePos);
-        if (kind == ButtonKind.Danger)
-        {
-            Theme.FillRound(g, rect, Theme.RadiusControl, Theme.WithAlpha(Theme.Danger, hov ? 72 : 41));
-            Theme.StrokeRound(g, rect, Theme.RadiusControl, Theme.WithAlpha(Theme.Danger, hov ? 140 : 90));
-            Theme.DrawText(g, text, Theme.BodyStrong, Theme.DangerText, rect, StringAlignment.Center);
-        }
-        else
-        {
-            Theme.DrawButton(g, rect, text, kind, hov ? ButtonState.Hover : ButtonState.Normal);
-        }
-        _hits.Add((rect, onClick));
-    }
-
-    private static void DrawRoundCard(Graphics g, RectangleF rect, Color bg)
-    {
-        Theme.DrawCard(g, rect, bg, Theme.RadiusCard);
     }
 }

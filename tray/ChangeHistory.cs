@@ -10,8 +10,11 @@ namespace ZeroIDE.Mcp;
 // agents cannot write there. The owner's own undo actions go to history/owner.jsonl, written only
 // here. Every row has exactly one inverse operation, so an undo can itself be undone.
 internal enum ChangeKind { Created, Modified, Replaced, Deleted, Moved, Copied, Folder, Undo }
+
 internal enum Inverse { None, RestoreVersion, Trash, Untrash, Move, RemoveEmptyDir, MakeDir }
+
 internal enum ChangeFilter { All, Today, Deletions }
+
 internal enum HistoryState { Ready, Missing, Unavailable }
 
 internal sealed record AgentChange(string Id, DateTimeOffset? Stamp, ChangeKind Kind, string Tool, string Path, string To, bool IsDir,
@@ -23,6 +26,7 @@ internal sealed record AgentChange(string Id, DateTimeOffset? Stamp, ChangeKind 
     internal string Name { get { string n = System.IO.Path.GetFileName(Shown.TrimEnd('\\', '/')); return n.Length > 0 ? n : Shown; } }
     internal string LocalTime => Stamp?.ToLocalTime().ToString("HH:mm:ss") ?? "--:--:--";
     internal bool IsToday => Stamp?.ToLocalTime().Date == DateTime.Today;
+
     /// <summary>The single operation that reverses this row.</summary>
     internal (Inverse Op, string From, string Dest) Reverse => Kind switch
     {
@@ -44,17 +48,22 @@ internal sealed record AgentChange(string Id, DateTimeOffset? Stamp, ChangeKind 
         },
         _ => (Inverse.None, "", ""),
     };
+
     /// <summary>True when Compare can show the kept copy against the file on disk.</summary>
     internal bool CanCompare => Reverse.Op == Inverse.RestoreVersion && !IsDir;
+
     internal bool Matches(ChangeFilter filter, string query, string translated = "") =>
         (filter != ChangeFilter.Today || IsToday) && (filter != ChangeFilter.Deletions || Kind == ChangeKind.Deleted) &&
         ChangeHistory.Match(query, string.Join(' ', Path, To, Agent, Note, Tool, LocalTime, translated));
 }
+
 internal sealed record ChangeSlice(IReadOnlyList<AgentChange> Rows, HistoryState State, bool Limited, int Skipped, IReadOnlySet<string> Undone)
 {
     internal static readonly ChangeSlice Empty = new(Array.Empty<AgentChange>(), HistoryState.Missing, false, 0, new HashSet<string>());
 }
+
 internal sealed record UndoPlan(bool Possible, string Action, string Detail, bool Caution);
+
 internal readonly record struct DiffLine(char Kind, int? OldLine, int? NewLine, string Text, int SkippedCount = 0);
 
 internal static class ChangeHistory
@@ -83,8 +92,14 @@ internal static class ChangeHistory
             if (id.Length == 0 || path.Length == 0 || !System.IO.Path.IsPathFullyQualified(path)) return null;
             ChangeKind? kind = owner ? (op == "undo" ? ChangeKind.Undo : null) : op switch
             {
-                "create" => ChangeKind.Created, "modify" => ChangeKind.Modified, "overwrite" => ChangeKind.Replaced, "delete" => ChangeKind.Deleted,
-                "move" => ChangeKind.Moved, "copy" => ChangeKind.Copied, "mkdir" => ChangeKind.Folder, _ => null,
+                "create" => ChangeKind.Created,
+                "modify" => ChangeKind.Modified,
+                "overwrite" => ChangeKind.Replaced,
+                "delete" => ChangeKind.Deleted,
+                "move" => ChangeKind.Moved,
+                "copy" => ChangeKind.Copied,
+                "mkdir" => ChangeKind.Folder,
+                _ => null,
             };
             if (kind == null) return null;
             long files = N(r, "files");
@@ -141,12 +156,15 @@ internal static class ChangeHistory
         try { var fi = new FileInfo(file); if (!fi.Exists || fi.Length > 64L * 1024 * 1024) return ""; using var s = File.OpenRead(file); return Convert.ToHexString(SHA256.HashData(s)).ToLowerInvariant(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return ""; }
     }
+
     static bool Exists(string p) => File.Exists(p) || Directory.Exists(p);
+
     static bool Inside(string dir, string path)
     {
         try { string d = System.IO.Path.GetFullPath(dir).TrimEnd('\\') + "\\", p = System.IO.Path.GetFullPath(path); return p.StartsWith(d, StringComparison.OrdinalIgnoreCase); }
         catch (Exception) { return false; }
     }
+
     static string Sibling(string path)
     {
         string dir = System.IO.Path.GetDirectoryName(path) ?? "", stem = System.IO.Path.GetFileNameWithoutExtension(path), ext = System.IO.Path.GetExtension(path);
@@ -199,11 +217,13 @@ internal static class ChangeHistory
     static string NewId() => "own_" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString("x") + RandomNumberGenerator.GetHexString(6, true);
     static string Day => DateTime.UtcNow.ToString("yyyy-MM-dd");
     static string SafeName(string path) { string n = System.IO.Path.GetFileName(path.TrimEnd('\\', '/')); foreach (char ch in System.IO.Path.GetInvalidFileNameChars()) n = n.Replace(ch, '_'); return n.Length > 90 ? n[^90..] : n.Length == 0 ? "item" : n; }
+
     static void MovePath(string src, string dst)
     {
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(dst)!);
         if (Directory.Exists(src)) Directory.Move(src, dst); else File.Move(src, dst);
     }
+
     static void Record(string historyDir, object entry)
     {
         Directory.CreateDirectory(historyDir);
@@ -226,26 +246,75 @@ internal static class ChangeHistory
                 Directory.CreateDirectory(System.IO.Path.GetDirectoryName(dest)!);
                 string tmp = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(dest)!, "." + SafeName(dest) + ".restore-" + id[^6..]);
                 File.Copy(from, tmp, true); File.Move(tmp, dest, true);
-                Record(historyDir, new { v = 1, ts, id, op = "undo", target = c.Id, mode = "restore-version", path = dest, kind = "file", backup = saved, afterSha = Sha(dest), note });
+                Record(historyDir, new
+                {
+                    v = 1,
+                    ts,
+                    id,
+                    op = "undo",
+                    target = c.Id,
+                    mode = "restore-version",
+                    path = dest,
+                    kind = "file",
+                    backup = saved,
+                    afterSha = Sha(dest),
+                    note
+                });
                 return dest;
             }
             case Inverse.Trash:
             {
                 string keep = System.IO.Path.Combine(historyDir, "trash", Day, id, SafeName(from)); bool dir = Directory.Exists(from);
                 MovePath(from, keep);
-                Record(historyDir, new { v = 1, ts, id, op = "undo", target = c.Id, mode = "trash", path = from, kind = dir ? "dir" : "file", backup = keep, note });
+                Record(historyDir, new
+                {
+                    v = 1,
+                    ts,
+                    id,
+                    op = "undo",
+                    target = c.Id,
+                    mode = "trash",
+                    path = from,
+                    kind = dir ? "dir" : "file",
+                    backup = keep,
+                    note
+                });
                 return from;
             }
             case Inverse.Untrash:
             {
                 string place = Exists(dest) ? Sibling(dest) : dest; bool dir = Directory.Exists(from);
                 MovePath(from, place);
-                Record(historyDir, new { v = 1, ts, id, op = "undo", target = c.Id, mode = "untrash", path = place, kind = dir ? "dir" : "file", afterSha = dir ? "" : Sha(place), note });
+                Record(historyDir, new
+                {
+                    v = 1,
+                    ts,
+                    id,
+                    op = "undo",
+                    target = c.Id,
+                    mode = "untrash",
+                    path = place,
+                    kind = dir ? "dir" : "file",
+                    afterSha = dir ? "" : Sha(place),
+                    note
+                });
                 return place;
             }
             case Inverse.Move:
                 MovePath(from, dest);
-                Record(historyDir, new { v = 1, ts, id, op = "undo", target = c.Id, mode = "move-back", path = dest, to = from, kind = Directory.Exists(dest) ? "dir" : "file", note });
+                Record(historyDir, new
+                {
+                    v = 1,
+                    ts,
+                    id,
+                    op = "undo",
+                    target = c.Id,
+                    mode = "move-back",
+                    path = dest,
+                    to = from,
+                    kind = Directory.Exists(dest) ? "dir" : "file",
+                    note
+                });
                 return dest;
             case Inverse.RemoveEmptyDir:
                 Directory.Delete(from, false);

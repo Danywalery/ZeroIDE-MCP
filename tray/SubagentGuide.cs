@@ -1,29 +1,34 @@
 namespace ZeroIDE.Mcp;
 
-// Owner-facing guide for the Subagents page. Read-only text, nothing leaves the PC.
+// Owner-facing guide for Settings → Agent modes: the swarm, subagents and the collaboration table. Read-only text, nothing leaves the PC.
 internal sealed class SubagentGuide : Form
 {
-    internal static (string title,string[] lines)[] Sections => new (string title,string[] lines)[]
+    internal static (string title, string[] lines)[] Sections => new (string title, string[] lines)[]
     {
+        (I18n.T("Three modes: the swarm, subagents and the table", "Три режима: рой, субагенты и стол"), new[]{
+            I18n.T("Settings → Agent modes has three ways for several AI chats to work together. Each one has its own switch.", "В «Настройки → Режимы агентов» собраны три способа, которыми несколько ИИ-чатов работают вместе. У каждого свой переключатель."),
+            I18n.T("•  Agent swarm: one chat is the coordinator, it splits the task into roles and hands out jobs; the others do their parts in parallel.", "•  Рой агентов: один чат — координатор, он делит задачу на роли и раздаёт задания, остальные параллельно делают свои части."),
+            I18n.T("•  Subagents: external models over API that help the coordinator of a swarm: advice, reviews, drafts and work in the project folder.", "•  Субагенты: внешние модели по API в помощь координатору роя — советы, ревью, черновики и работа в папке проекта."),
+            I18n.T("•  Collaboration mode (table): chats solve one task as equals, with no coordinator; ZeroIDE leads the stages.", "•  Режим совместной работы (стол): чаты решают одну задачу на равных, без координатора, а этапы ведёт ZeroIDE.")}),
         (I18n.T("What the agent swarm is", "Что такое рой агентов"), new[]{
             I18n.T("The swarm is several AI chats working on one task together, for example Claude, ChatGPT and other chats connected to ZeroIDE. Without a swarm every chat works on its own and knows nothing about the others.", "Рой — это несколько ИИ-чатов, которые вместе работают над одной задачей, например Claude, ChatGPT и другие чаты, подключённые к ZeroIDE. Без роя каждый чат работает сам по себе и ничего не знает о других."),
             I18n.T("One chat becomes the coordinator: it starts the swarm, splits the task into roles and hands out jobs. The other chats are members: each takes a free role and does its part.", "Один чат становится координатором: он собирает рой, делит задачу на роли и раздаёт задания. Остальные чаты — участники: каждый занимает свободную роль и делает свою часть."),
-            I18n.T("The swarm turns on together with subagents and is off by default.", "Рой включается вместе с субагентами и по умолчанию выключен.")}),
+            I18n.T("The swarm has its own switch on the “Agent swarm” card in Settings → Agent modes and is off by default. Turning subagents on turns the swarm on too.", "У роя свой переключатель на карточке «Рой агентов» в «Настройки → Режимы агентов», по умолчанию он выключен. Включение субагентов включает и рой.")}),
         (I18n.T("Why the swarm helps", "Зачем нужен рой"), new[]{
             I18n.T("•  Big tasks go faster: frontend, backend, tests and docs can be done in parallel in different chats.", "•  Большие задачи идут быстрее: фронтенд, бэкенд, тесты и документацию можно делать параллельно в разных чатах."),
             I18n.T("•  Order instead of chaos: the shared board shows who is doing what, and locked files keep two chats from overwriting each other's work.", "•  Порядок вместо хаоса: общая доска показывает, кто чем занят, а закреплённые файлы не дают двум чатам перезаписать работу друг друга."),
             I18n.T("•  The strengths of different models: give every role the chat that suits it best.", "•  Сильные стороны разных моделей: каждой роли можно дать подходящий чат."),
             I18n.T("•  Cross-checks: one chat writes, another reviews.", "•  Проверка друг друга: один чат пишет, другой проверяет.")}),
         (I18n.T("How to start a swarm", "Как запустить рой"), new[]{
-            I18n.T("1. Turn on subagents in Settings → Subagents. ZeroIDE allows the agent messenger, the swarm board and waiting for jobs.", "1. Включите субагентов в разделе «Настройки → Субагенты». ZeroIDE разрешит мессенджер агентов, доску роя и ожидание заданий."),
+            I18n.T("1. Turn the swarm on with the switch on the “Agent swarm” card in Settings → Agent modes. ZeroIDE allows the agent messenger, the swarm board and waiting for jobs.", "1. Включите рой переключателем на карточке «Рой агентов» в «Настройки → Режимы агентов». ZeroIDE разрешит мессенджер агентов, доску роя и ожидание заданий."),
             I18n.T("2. In one chat ask for a swarm, for example: “Start a swarm of three agents for this project: frontend, backend and tests”. That chat becomes the coordinator.", "2. В одном чате попросите собрать рой, например: «Собери рой из трёх агентов для этого проекта: фронтенд, бэкенд и тесты». Этот чат станет координатором."),
             I18n.T("3. Press “Copy join phrase” and paste the phrase into the other chats. Each chat takes a free role by itself.", "3. Нажмите «Фраза для чата» и вставьте фразу в другие чаты. Каждый чат сам займёт свободную роль."),
             I18n.T("4. The coordinator posts jobs on the shared board. Members report progress and wait for the next job: up to 5 minutes, checking every 45 seconds.", "4. Координатор выкладывает задания на общую доску. Участники отмечают прогресс и ждут следующего задания: до 5 минут, с проверкой каждые 45 секунд."),
             I18n.T("5. When the work is done, the coordinator closes the swarm and all chats go back to normal mode.", "5. Когда работа готова, координатор закрывает рой, и все чаты возвращаются в обычный режим.")}),
         (I18n.T("What you see and what to keep on", "Что видно и что нельзя выключать"), new[]{
             I18n.T("•  The “Subagent rooms” block in the tray panel shows running swarms, members and free seats. Click a room to see who is in it.", "•  Блок «Комнаты субагентов» в панели трея показывает, какие рои в работе, сколько в них участников и свободных мест. Щелчок по комнате показывает состав."),
-            I18n.T("•  The “Agent swarm” card in Settings → Subagents shows whether members are being recruited or the work is under way.", "•  Карточка «Рой агентов» в разделе «Настройки → Субагенты» показывает, идёт набор участников или уже работа."),
-            I18n.T("•  The swarm needs three tools: the agent messenger, the swarm board and keeping the agent connected. If you turn one of them off (or API subagents), ZeroIDE warns you and turns subagents off.", "•  Рою нужны три инструмента: мессенджер агентов, доска роя и «Не разрывать связь агента». Если отключить один из них (или «Субагенты по API»), ZeroIDE предупредит и выключит субагентов.")}),
+            I18n.T("•  The “Agent swarm” page in Settings → Agent modes shows whether members are being recruited or the work is under way.", "•  Страница «Рой агентов» в «Настройки → Режимы агентов» показывает, идёт набор участников или уже работа."),
+            I18n.T("•  The swarm needs three tools: the agent messenger, the swarm board and keeping the agent connected. If you turn one of them off, ZeroIDE warns you and turns the swarm and subagents off.", "•  Рою нужны три инструмента: мессенджер агентов, доска роя и «Не разрывать связь агента». Если отключить один из них, ZeroIDE предупредит и выключит рой и субагентов.")}),
         (I18n.T("What subagents are", "Что такое субагенты"), new[]{
             I18n.T("Subagents are external models connected over API: an OpenAI-compatible Base URL and a key. Only the coordinator of an active swarm calls them, through the swarm_consult tool, in one of two modes: adviser or worker.", "Субагенты — внешние модели, подключённые по API: OpenAI-совместимый Base URL и ключ. Их вызывает только координатор активного роя через инструмент swarm_consult, в одном из двух режимов: советник или работник."),
             I18n.T("An adviser gets a brief and answers in text: it has no memory between calls and no file access. A worker gets a task and a project folder, reads and edits files itself, runs PowerShell in that folder and sends a report at the end. Only agent chats take seats on the swarm board.", "Советник получает бриф и отвечает текстом: у него нет памяти между вызовами и доступа к файлам. Работник получает задачу и папку проекта, сам читает и правит файлы, запускает PowerShell в этой папке и в конце присылает отчёт. Места на доске роя занимают только чаты с агентами."),
@@ -74,7 +79,25 @@ internal sealed class SubagentGuide : Form
         (I18n.T("Security and approvals", "Безопасность и подтверждения"), new[]{
             I18n.T("•  Keys are stored encrypted on this PC (Windows DPAPI) and are sent only to their own service.", "•  Ключи хранятся зашифрованными на этом ПК (Windows DPAPI) и отправляются только своему сервису."),
             I18n.T("•  The subagent call itself is set in Settings → Tools → “Execution” → “API subagents”: “With approval” shows a card for every request, “Allowed” needs no cards, “Denied” turns subagents off (ZeroIDE warns first).", "•  Сам вызов субагента настраивается в Настройки → Инструменты → «Выполнение» → «Субагенты по API»: «С подтвержд.» — карточка на каждый запрос, «Разрешён» — без карточек, «Отключён» — субагенты выключатся (ZeroIDE сначала предупредит)."),
-            I18n.T("•  The “Subagents enabled” switch blocks calls at once and stops the current request.", "•  Переключатель «Субагенты включены» сразу блокирует вызовы и прерывает текущий запрос.")}),
+            I18n.T("•  The switch on the “Subagents” card blocks calls at once and stops the current request.", "•  Переключатель на карточке «Субагенты» сразу блокирует вызовы и прерывает текущий запрос.")}),
+        (I18n.T("What collaboration mode (the table) is", "Что такое режим совместной работы (стол)"), new[]{
+            I18n.T("Several AI chats sit at one table and solve one task as equals: they share the tasks they were given, write ideas blind, discuss, vote, split the work and review each other.", "Несколько ИИ-чатов садятся за один стол и решают одну задачу на равных: делятся задачами, которые им дали, пишут идеи вслепую, обсуждают, голосуют, делят работу и проверяют друг друга."),
+            I18n.T("The difference from the swarm: a swarm has a boss, the coordinator, who hands out jobs. At the table nobody is in charge: the chats are equal, and ZeroIDE itself leads the stages and tells each chat what to do next.", "Чем отличается от роя: в рое есть главный — координатор, он раздаёт задания. За столом главного нет: чаты равны, а этапы ведёт сам ZeroIDE и подсказывает каждому чату следующий шаг."),
+            I18n.T("The table has a switch of its own on the “Collaboration mode (table)” card in Settings → Agent modes and is off by default. It does not need the swarm or subagents.", "У стола свой переключатель на карточке «Режим совместной работы (стол)» в «Настройки → Режимы агентов», по умолчанию он выключен. Рой и субагенты для него не нужны.")}),
+        (I18n.T("How to sit down at a table", "Как сесть за стол"), new[]{
+            I18n.T("1. Turn the mode on. A table button appears in the tray header, to the left of the MCP switch.", "1. Включите режим. В шапке трея, слева от переключателя MCP, появится кнопка стола."),
+            I18n.T("2. Write in every chat: “Collaboration mode” and the task, for example: “Collaboration mode: review the architecture of this project”. Tell a chat how many chats there will be, if you know.", "2. Напишите в каждом чате «Режим совместной работы» и задачу, например: «Режим совместной работы: проверь архитектуру этого проекта». Если знаете, сколько будет чатов, скажите и это."),
+            I18n.T("3. The first chat opens a table, the others sit down at it by themselves. To send chats to a certain table, name its code: “collaboration mode, table #K7Q”.", "3. Первый чат открывает стол, остальные садятся за него сами. Чтобы отправить чаты за определённый стол, назовите его код: «режим совместной работы, стол #K7Q»."),
+            I18n.T("4. The table button opens the table: stages, members, the chat, ideas, votes and the board of subtasks. You can write to all members or to one of them, and pick an option when a vote is a tie.", "4. Кнопка стола открывает сам стол: этапы, участники, чат, идеи, голоса и доска подзадач. Можно написать всем участникам или одному и выбрать вариант, если голоса разделились поровну."),
+            I18n.T("5. A chat that lost its context sits down again in its own seat. A closed table can be opened again with “Reopen”.", "5. Чат, потерявший контекст, снова садится на своё место. Закрытый стол можно открыть заново кнопкой «Открыть заново».")}),
+        (I18n.T("Two kinds of table", "Два вида стола"), new[]{
+            I18n.T("•  Joint solution (the default): ideas → discussion → vote → plan → work with reviews. The chats compare approaches, choose the best one together and review each other's work.", "•  Общее решение (по умолчанию): идеи → обсуждение → голосование → план → работа с ревью. Чаты сравнивают подходы, вместе выбирают лучший и проверяют работу друг друга."),
+            I18n.T("•  Split work: split → work → summary. The chats split the task into parts, and each does its own part its own way, with no votes or reviews.", "•  Раздельная работа: распределение → работа → итог. Чаты делят задачу на части, и каждый делает свою по-своему — без голосований и ревью."),
+            I18n.T("The kind is picked when a table is opened: name it in the chat (“collaboration mode, split work”).", "Вид выбирается при открытии стола: назовите его в чате («режим совместной работы, раздельная работа»).")}),
+        (I18n.T("When the table pays off", "Когда стол полезен"), new[]{
+            I18n.T("•  Worth it: comparing approaches, an independent review, an important decision, a big task of several parts.", "•  Стоит: сравнить подходы, получить независимое ревью, принять важное решение, сделать большую задачу из нескольких частей."),
+            I18n.T("•  Not needed: a simple question or a small fix that one chat can handle.", "•  Не нужен: простой вопрос или небольшая правка, с которой справится один чат."),
+            I18n.T("•  The price: more tokens, and the work takes 2–3 times as long. In return the quality on complex tasks can be noticeably higher.", "•  Цена: больше токенов, и работа идёт в 2–3 раза дольше. Зато на сложных задачах качество может быть заметно выше.")}),
         (I18n.T("If something does not work", "Если что-то не работает"), new[]{
             I18n.T("•  401: the key is wrong or revoked. Create a new key at the provider and paste it into the service settings.", "•  401 — ключ неверный или отозван: создайте новый ключ у провайдера и вставьте его в настройках сервиса."),
             I18n.T("•  404: wrong Base URL.", "•  404 — неверный Base URL."),
@@ -84,47 +107,153 @@ internal sealed class SubagentGuide : Form
 
     internal SubagentGuide()
     {
-        Text=I18n.T("ZeroIDE · How to use the swarm and subagents", "ZeroIDE · Как пользоваться роем и субагентами");AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;StartPosition=FormStartPosition.CenterParent;MinimizeBox=false;
-        SubagentDialogTheme.Window(this);ClientSize=new Size(820,680);MinimumSize=SizeFromClientSize(new Size(640,480));{var minLogical=new Size(640,480);Load+=(_,_)=>MinimumSize=SizeFromClientSize(new Size(LogicalToDeviceUnits(minLogical.Width),LogicalToDeviceUnits(minLogical.Height)));}
-        var root=ProviderUi.Column(56,-100,48);root.Padding=new Padding(18,8,18,10);Controls.Add(root);
-        var head=ProviderUi.Column(29,22);head.Controls.Add(ProviderUi.Label(I18n.T("The swarm and subagents: why and how", "Рой и субагенты: зачем и как"),PanelTypography.Get(20,true),Theme.TextPrimary),0,0);head.Controls.Add(ProviderUi.Label(I18n.T("Several AI chats on one task, and external models that help the coordinator.", "Несколько ИИ-чатов на одной задаче и внешние модели в помощь координатору."),Theme.Body),0,1);root.Controls.Add(head,0,0);
-        var text=new RichTextBox{Name="guideText",AccessibleName=I18n.T("Swarm and subagent guide", "Инструкция по рою и субагентам"),BorderStyle=BorderStyle.None,DetectUrls=false,ScrollBars=RichTextBoxScrollBars.Vertical,WordWrap=true,TabStop=true};
-        var card=new SurfacePanel(pad:16);card.Content(text);text.BackColor=card.Face;text.ForeColor=Theme.TextPrimary;text.Font=Theme.Body;root.Controls.Add(card,0,1);
-        Load+=(_,_)=>{Fill(text);text.ReadOnly=true;text.BackColor=card.Face;};DarkScroll.Apply(text);
-        var actions=ProviderUi.Line(-100,0);var close=new ProviderButton("closeGuide",I18n.T("Close", "Закрыть"),110,ButtonKind.Primary){DialogResult=DialogResult.OK};actions.Controls.Add(close,1,0);root.Controls.Add(actions,0,2);CancelButton=close;AcceptButton=close;
-        ActiveControl=close; /* Read-only text: no blinking caret on open, the wheel still scrolls it. */
+        Text = I18n.T("ZeroIDE · How to use the swarm, subagents and the table", "ZeroIDE · Как пользоваться роем, субагентами и столом");
+        AutoScaleDimensions = new SizeF(96, 96);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        StartPosition = FormStartPosition.CenterParent;
+        MinimizeBox = false;
+        SubagentDialogTheme.Window(this);
+        ClientSize = new Size(820, 680);
+        MinimumSize = SizeFromClientSize(new Size(640, 480));
+        {
+            var minLogical = new Size(640, 480);
+            Load += (_, _) => MinimumSize = SizeFromClientSize(new Size(LogicalToDeviceUnits(minLogical.Width), LogicalToDeviceUnits(minLogical.Height)));
+        }
+        var root = ProviderUi.Column(56, -100, 48);
+        root.Padding = new Padding(18, 8, 18, 10);
+        Controls.Add(root);
+        var head = ProviderUi.Column(29, 22);
+        head.Controls.Add(ProviderUi.Label(I18n.T("Agent modes: why and how", "Режимы агентов: зачем и как"), PanelTypography.Get(20, true), Theme.TextPrimary), 0, 0);
+        head.Controls.Add(ProviderUi.Label(I18n.T("The swarm, API subagents and the collaboration table: several AI chats on one task.", "Рой, субагенты по API и стол совместной работы: несколько ИИ-чатов на одной задаче."), Theme.Body), 0, 1);
+        root.Controls.Add(head, 0, 0);
+        var text = new RichTextBox
+        {
+            Name = "guideText",
+            AccessibleName = I18n.T("Agent modes guide", "Инструкция по режимам агентов"),
+            BorderStyle = BorderStyle.None,
+            DetectUrls = false,
+            ScrollBars = RichTextBoxScrollBars.Vertical,
+            WordWrap = true,
+            TabStop = true
+        };
+        var card = new SurfacePanel(pad: 16);
+        card.Content(text);
+        text.BackColor = card.Face;
+        text.ForeColor = Theme.TextPrimary;
+        text.Font = Theme.Body;
+        root.Controls.Add(card, 0, 1);
+        Load += (_, _) =>
+        {
+            Fill(text);
+            text.ReadOnly = true;
+            text.BackColor = card.Face;
+        };
+        DarkScroll.Apply(text);
+        var actions = ProviderUi.Line(-100, 0);
+        var close = new ProviderButton("closeGuide", I18n.T("Close", "Закрыть"), 110, ButtonKind.Primary) { DialogResult = DialogResult.OK };
+        actions.Controls.Add(close, 1, 0);
+        root.Controls.Add(actions, 0, 2);
+        CancelButton = close;
+        AcceptButton = close;
+        ActiveControl = close; /* Read-only text: no blinking caret on open, the wheel still scrolls it. */
     }
+
     static void Fill(RichTextBox box)
     {
-        var heading=PanelTypography.Get(12,true);var all=new System.Text.StringBuilder();var runs=new List<(int at,int length,Font font,Color ink)>();
-        void Add(string s,Font font,Color ink){runs.Add((all.Length,s.Length,font,ink));all.Append(s);}
-        foreach(var (title,lines) in Sections){Add(title+"\n",heading,Theme.TextPrimary);foreach(var line in lines)Add(line+"\n",Theme.Body,Theme.TextSecondary);Add("\n",Theme.Body,Theme.TextSecondary);}
+        var heading = PanelTypography.Get(12, true);
+        var all = new System.Text.StringBuilder();
+        var runs = new List<(int at, int length, Font font, Color ink)>();
+        void Add(string s, Font font, Color ink)
+        {
+            runs.Add((all.Length, s.Length, font, ink));
+            all.Append(s);
+        }
+        foreach (var (title, lines) in Sections)
+        {
+            Add(title + "\n", heading, Theme.TextPrimary);
+            foreach (var line in lines)
+                Add(line + "\n", Theme.Body, Theme.TextSecondary);
+            Add("\n", Theme.Body, Theme.TextSecondary);
+        }
         /* RichEdit font binding swaps fonts after symbols such as arrows. Switch it off, put the text in, then format every run explicitly. */
-        const int EM_SETLANGOPTIONS=0x0478,EM_GETLANGOPTIONS=0x0479,IMF_AUTOFONT=0x0002,IMF_AUTOFONTSIZEADJUST=0x0010,IMF_DUALFONT=0x0080;
-        try{long opts=(long)DarkScroll.SendMessage(box.Handle,EM_GETLANGOPTIONS,IntPtr.Zero,IntPtr.Zero);DarkScroll.SendMessage(box.Handle,EM_SETLANGOPTIONS,IntPtr.Zero,(IntPtr)(opts&~(long)(IMF_AUTOFONT|IMF_AUTOFONTSIZEADJUST|IMF_DUALFONT)));}catch{/* Keep the defaults. */}
-        box.Clear();box.Text=all.ToString();
-        foreach(var r in runs){box.Select(r.at,r.length);box.SelectionFont=r.font;box.SelectionColor=r.ink;}
-        box.Select(0,0);
+        const int EM_SETLANGOPTIONS = 0x0478, EM_GETLANGOPTIONS = 0x0479, IMF_AUTOFONT = 0x0002, IMF_AUTOFONTSIZEADJUST = 0x0010, IMF_DUALFONT = 0x0080;
+        try
+        {
+            long opts = DarkScroll.SendMessage(box.Handle, EM_GETLANGOPTIONS, IntPtr.Zero, IntPtr.Zero);
+            DarkScroll.SendMessage(box.Handle, EM_SETLANGOPTIONS, IntPtr.Zero, (IntPtr)(opts & ~(IMF_AUTOFONT | IMF_AUTOFONTSIZEADJUST | IMF_DUALFONT)));
+        }
+        catch { /* Keep the defaults. */ }
+        box.Clear();
+        box.Text = all.ToString();
+        foreach (var r in runs)
+        {
+            box.Select(r.at, r.length);
+            box.SelectionFont = r.font;
+            box.SelectionColor = r.ink;
+        }
+        box.Select(0, 0);
     }
 }
 
 // Global hourly cap for model answers. 0 or empty = no limit.
 internal sealed class AdviserLimitDialog : Form
 {
-    readonly TextBox box=new(){MaxLength=6,PlaceholderText=I18n.T("no limit", "без лимита")};
-    readonly Label note=ProviderUi.Label("",Theme.Small);
-    internal int Value{get;private set;}
+    readonly TextBox box = new() { MaxLength = 6, PlaceholderText = I18n.T("no limit", "без лимита") };
+    readonly Label note = ProviderUi.Label("", Theme.Small);
+    internal int Value { get; private set; }
+
     internal AdviserLimitDialog(int current)
     {
-        Text=I18n.T("ZeroIDE · Shared answer limit", "ZeroIDE · Общий лимит ответов");AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;StartPosition=FormStartPosition.CenterParent;MinimizeBox=false;MaximizeBox=false;
-        SubagentDialogTheme.Window(this);ClientSize=new Size(560,300);MinimumSize=SizeFromClientSize(new Size(520,300));{var minLogical=new Size(520,300);Load+=(_,_)=>MinimumSize=SizeFromClientSize(new Size(LogicalToDeviceUnits(minLogical.Width),LogicalToDeviceUnits(minLogical.Height)));}
-        var root=ProviderUi.Column(56,-100,24,48);root.Padding=new Padding(18,8,18,10);Controls.Add(root);
-        var head=ProviderUi.Column(29,22);head.Controls.Add(ProviderUi.Label(I18n.T("Shared answer limit", "Общий лимит ответов"),PanelTypography.Get(20,true),Theme.TextPrimary),0,0);head.Controls.Add(ProviderUi.Label(I18n.T("How many model answers per hour across all swarms and chats.", "Сколько ответов моделей в час на все рои и чаты."),Theme.Body),0,1);root.Controls.Add(head,0,0);
-        var card=new SurfacePanel(pad:12);var form=ProviderUi.Column(52,-100);card.Content(form);ProviderUi.Field(form,0,I18n.T("Answers per hour", "Ответов в час"),box,"hourlyCap");form.Controls.Add(ProviderUi.Label(I18n.T("0 or empty means no limit. Errors and refusals do not count.", "0 или пусто — без лимита. Ошибки и отказы не считаются."),Theme.Small),0,1);root.Controls.Add(card,0,1);
-        root.Controls.Add(note,0,2);
-        var actions=ProviderUi.Line(-100,0,0);var cancel=new ProviderButton("cancelCap",I18n.T("Cancel", "Отмена"),96,ButtonKind.Secondary){DialogResult=DialogResult.Cancel,Margin=new Padding(16,0,8,0)};var save=new ProviderButton("saveCap",I18n.T("Save", "Сохранить"),116,ButtonKind.Primary);actions.Controls.Add(cancel,1,0);actions.Controls.Add(save,2,0);root.Controls.Add(actions,0,3);CancelButton=cancel;AcceptButton=save;
-        box.Text=current>0?current.ToString():"";
-        save.Click+=(_,_)=>{try{Value=SwarmAdvisers.ParseRate(box.Text,I18n.T("Limit", "Лимит"));DialogResult=DialogResult.OK;}catch(InvalidDataException ex){note.ForeColor=Theme.WarningText;note.Text=ex.Message;note.AccessibleName=ex.Message;}};
+        Text = I18n.T("ZeroIDE · Shared answer limit", "ZeroIDE · Общий лимит ответов");
+        AutoScaleDimensions = new SizeF(96, 96);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        StartPosition = FormStartPosition.CenterParent;
+        MinimizeBox = false;
+        MaximizeBox = false;
+        SubagentDialogTheme.Window(this);
+        ClientSize = new Size(560, 300);
+        MinimumSize = SizeFromClientSize(new Size(520, 300));
+        {
+            var minLogical = new Size(520, 300);
+            Load += (_, _) => MinimumSize = SizeFromClientSize(new Size(LogicalToDeviceUnits(minLogical.Width), LogicalToDeviceUnits(minLogical.Height)));
+        }
+        var root = ProviderUi.Column(56, -100, 24, 48);
+        root.Padding = new Padding(18, 8, 18, 10);
+        Controls.Add(root);
+        var head = ProviderUi.Column(29, 22);
+        head.Controls.Add(ProviderUi.Label(I18n.T("Shared answer limit", "Общий лимит ответов"), PanelTypography.Get(20, true), Theme.TextPrimary), 0, 0);
+        head.Controls.Add(ProviderUi.Label(I18n.T("How many model answers per hour across all swarms and chats.", "Сколько ответов моделей в час на все рои и чаты."), Theme.Body), 0, 1);
+        root.Controls.Add(head, 0, 0);
+        var card = new SurfacePanel(pad: 12);
+        var form = ProviderUi.Column(52, -100);
+        card.Content(form);
+        ProviderUi.Field(form, 0, I18n.T("Answers per hour", "Ответов в час"), box, "hourlyCap");
+        form.Controls.Add(ProviderUi.Label(I18n.T("0 or empty means no limit. Errors and refusals do not count.", "0 или пусто — без лимита. Ошибки и отказы не считаются."), Theme.Small), 0, 1);
+        root.Controls.Add(card, 0, 1);
+        root.Controls.Add(note, 0, 2);
+        var actions = ProviderUi.Line(-100, 0, 0);
+        var cancel = new ProviderButton("cancelCap", I18n.T("Cancel", "Отмена"), 96, ButtonKind.Secondary) { DialogResult = DialogResult.Cancel, Margin = new Padding(16, 0, 8, 0) };
+        var save = new ProviderButton("saveCap", I18n.T("Save", "Сохранить"), 116, ButtonKind.Primary);
+        actions.Controls.Add(cancel, 1, 0);
+        actions.Controls.Add(save, 2, 0);
+        root.Controls.Add(actions, 0, 3);
+        CancelButton = cancel;
+        AcceptButton = save;
+        box.Text = current > 0 ? current.ToString() : "";
+        save.Click += (_, _) =>
+        {
+            try
+            {
+                Value = SwarmAdvisers.ParseRate(box.Text, I18n.T("Limit", "Лимит"));
+                DialogResult = DialogResult.OK;
+            }
+            catch (InvalidDataException ex)
+            {
+                note.ForeColor = Theme.WarningText;
+                note.Text = ex.Message;
+                note.AccessibleName = ex.Message;
+            }
+        };
     }
 }
 
@@ -137,46 +266,146 @@ internal sealed class ProviderListDialog : Form
         I18n.T("Main | https://api.example.com/v1 | PASTE-KEY | model-fast, model-smart | 60 | 1000\r\n", "Основной | https://api.example.com/v1 | ВСТАВЬТЕ-КЛЮЧ | model-fast, model-smart | 60 | 1000\r\n") +
         I18n.T("Backup | https://llm.example.org/v1 | PASTE-KEY\r\n", "Запасной | https://llm.example.org/v1 | ВСТАВЬТЕ-КЛЮЧ\r\n") +
         I18n.T("Own server | https://ai.example.com/v1 | PASTE-KEY | | 30 |\r\n", "Свой сервер | https://ai.example.com/v1 | ВСТАВЬТЕ-КЛЮЧ | | 30 |\r\n");
-    readonly TextBox editor=new(){Name="providerList",AccessibleName=I18n.T("Service list", "Список сервисов"),Multiline=true,AcceptsReturn=true,WordWrap=false,ScrollBars=ScrollBars.Both,MaxLength=262144,BorderStyle=BorderStyle.None};
-    readonly Label status=ProviderUi.Label("",Theme.Small);
+
+    readonly TextBox editor = new()
+    {
+        Name = "providerList",
+        AccessibleName = I18n.T("Service list", "Список сервисов"),
+        Multiline = true,
+        AcceptsReturn = true,
+        WordWrap = false,
+        ScrollBars = ScrollBars.Both,
+        MaxLength = 262144,
+        BorderStyle = BorderStyle.None
+    };
+
+    readonly Label status = ProviderUi.Label("", Theme.Small);
     readonly ProviderButton add;
     readonly Action<string> import;
-    internal ProviderListDialog(Action<string> importer,Func<string> clipboard)
+
+    internal ProviderListDialog(Action<string> importer, Func<string> clipboard)
     {
-        import=importer;Text=I18n.T("ZeroIDE · Service list", "ZeroIDE · Список сервисов");AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;StartPosition=FormStartPosition.CenterParent;MinimizeBox=false;
-        SubagentDialogTheme.Window(this);ClientSize=new Size(820,560);MinimumSize=SizeFromClientSize(new Size(700,470));{var minLogical=new Size(700,470);Load+=(_,_)=>MinimumSize=SizeFromClientSize(new Size(LogicalToDeviceUnits(minLogical.Width),LogicalToDeviceUnits(minLogical.Height)));}
-        var root=ProviderUi.Column(56,-100,52,26,48);root.Padding=new Padding(18,8,18,10);Controls.Add(root);
-        var head=ProviderUi.Column(29,22);head.Controls.Add(ProviderUi.Label(I18n.T("Service list", "Список сервисов"),PanelTypography.Get(20,true),Theme.TextPrimary),0,0);head.Controls.Add(ProviderUi.Label(I18n.T("Edit the example or paste your own list. It is checked right away.", "Отредактируйте пример или вставьте свой список. Проверка идёт сразу."),Theme.Body),0,1);root.Controls.Add(head,0,0);
-        var well=new SurfacePanel(pad:10);well.Content(editor);editor.Font=Theme.FontMono(10);editor.ForeColor=Theme.TextPrimary;DarkScroll.Apply(editor);root.Controls.Add(well,0,1);
-        var legend=ProviderUi.Column(26,-100);legend.Controls.Add(ProviderUi.Label(I18n.T("Columns: name | Base URL | API key | models, comma-separated | RPM | RPH", "Колонки: имя | Base URL | API-ключ | модели через запятую | RPM | RPH"),Theme.SmallStrong,Theme.TextPrimary),0,0);legend.Controls.Add(ProviderUi.Label(I18n.T("Models, RPM and RPH can be skipped: no models means auto-pick, empty or 0 means no limit.", "Модели, RPM и RPH можно пропустить: без моделей — автовыбор, пусто или 0 — без лимита."),Theme.Small),0,1);root.Controls.Add(legend,0,2);
-        root.Controls.Add(status,0,3);
-        var actions=ProviderUi.Line(0,0,-100,0,0);
-        var paste=new ProviderButton("pasteClipboard",I18n.T("From clipboard", "Из буфера"),120,ButtonKind.Outline,IconKind.Copy);
-        var sample=new ProviderButton("restoreExample",I18n.T("Example", "Пример"),100,ButtonKind.Secondary){Margin=new Padding(8,0,0,0)};
-        var cancel=new ProviderButton("cancelList",I18n.T("Cancel", "Отмена"),96,ButtonKind.Secondary){DialogResult=DialogResult.Cancel,Margin=new Padding(16,0,8,0)};
-        add=new ProviderButton("importList",I18n.T("Add", "Добавить"),116,ButtonKind.Primary);
-        actions.Controls.Add(paste,0,0);actions.Controls.Add(sample,1,0);actions.Controls.Add(cancel,3,0);actions.Controls.Add(add,4,0);root.Controls.Add(actions,0,4);CancelButton=cancel;
-        paste.Click+=(_,_)=>{try{var t=clipboard();if(string.IsNullOrWhiteSpace(t)){Say(I18n.T("The clipboard has no text.", "В буфере обмена нет текста."),true);return;}editor.Text=t.Replace("\r\n","\n").Replace("\n","\r\n");}catch{Say(I18n.T("Could not read the clipboard.", "Не удалось прочитать буфер обмена."),true);}};
-        sample.Click+=(_,_)=>editor.Text=Example;
-        editor.TextChanged+=(_,_)=>Recheck();
-        add.Click+=(_,_)=>{try{import(editor.Text);DialogResult=DialogResult.OK;}catch(InvalidDataException ex){Say(ex.Message,true);}};
-        editor.Text=Example;editor.Select(0,0);
+        import = importer;
+        Text = I18n.T("ZeroIDE · Service list", "ZeroIDE · Список сервисов");
+        AutoScaleDimensions = new SizeF(96, 96);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        StartPosition = FormStartPosition.CenterParent;
+        MinimizeBox = false;
+        SubagentDialogTheme.Window(this);
+        ClientSize = new Size(820, 560);
+        MinimumSize = SizeFromClientSize(new Size(700, 470));
+        {
+            var minLogical = new Size(700, 470);
+            Load += (_, _) => MinimumSize = SizeFromClientSize(new Size(LogicalToDeviceUnits(minLogical.Width), LogicalToDeviceUnits(minLogical.Height)));
+        }
+        var root = ProviderUi.Column(56, -100, 52, 26, 48);
+        root.Padding = new Padding(18, 8, 18, 10);
+        Controls.Add(root);
+        var head = ProviderUi.Column(29, 22);
+        head.Controls.Add(ProviderUi.Label(I18n.T("Service list", "Список сервисов"), PanelTypography.Get(20, true), Theme.TextPrimary), 0, 0);
+        head.Controls.Add(ProviderUi.Label(I18n.T("Edit the example or paste your own list. It is checked right away.", "Отредактируйте пример или вставьте свой список. Проверка идёт сразу."), Theme.Body), 0, 1);
+        root.Controls.Add(head, 0, 0);
+        var well = new SurfacePanel(pad: 10);
+        well.Content(editor);
+        editor.Font = Theme.FontMono(10);
+        editor.ForeColor = Theme.TextPrimary;
+        DarkScroll.Apply(editor);
+        root.Controls.Add(well, 0, 1);
+        var legend = ProviderUi.Column(26, -100);
+        legend.Controls.Add(ProviderUi.Label(I18n.T("Columns: name | Base URL | API key | models, comma-separated | RPM | RPH", "Колонки: имя | Base URL | API-ключ | модели через запятую | RPM | RPH"), Theme.SmallStrong, Theme.TextPrimary), 0, 0);
+        legend.Controls.Add(ProviderUi.Label(I18n.T("Models, RPM and RPH can be skipped: no models means auto-pick, empty or 0 means no limit.", "Модели, RPM и RPH можно пропустить: без моделей — автовыбор, пусто или 0 — без лимита."), Theme.Small), 0, 1);
+        root.Controls.Add(legend, 0, 2);
+        root.Controls.Add(status, 0, 3);
+        var actions = ProviderUi.Line(0, 0, -100, 0, 0);
+        var paste = new ProviderButton("pasteClipboard", I18n.T("From clipboard", "Из буфера"), 120, ButtonKind.Outline, IconKind.Copy);
+        var sample = new ProviderButton("restoreExample", I18n.T("Example", "Пример"), 100, ButtonKind.Secondary) { Margin = new Padding(8, 0, 0, 0) };
+        var cancel = new ProviderButton("cancelList", I18n.T("Cancel", "Отмена"), 96, ButtonKind.Secondary) { DialogResult = DialogResult.Cancel, Margin = new Padding(16, 0, 8, 0) };
+        add = new ProviderButton("importList", I18n.T("Add", "Добавить"), 116, ButtonKind.Primary);
+        actions.Controls.Add(paste, 0, 0);
+        actions.Controls.Add(sample, 1, 0);
+        actions.Controls.Add(cancel, 3, 0);
+        actions.Controls.Add(add, 4, 0);
+        root.Controls.Add(actions, 0, 4);
+        CancelButton = cancel;
+        paste.Click += (_, _) =>
+        {
+            try
+            {
+                var t = clipboard();
+                if (string.IsNullOrWhiteSpace(t))
+                {
+                    Say(I18n.T("The clipboard has no text.", "В буфере обмена нет текста."), true);
+                    return;
+                }
+                editor.Text = t.Replace("\r\n", "\n").Replace("\n", "\r\n");
+            }
+            catch { Say(I18n.T("Could not read the clipboard.", "Не удалось прочитать буфер обмена."), true); }
+        };
+        sample.Click += (_, _) => editor.Text = Example;
+        editor.TextChanged += (_, _) => Recheck();
+        add.Click += (_, _) =>
+        {
+            try
+            {
+                import(editor.Text);
+                DialogResult = DialogResult.OK;
+            }
+            catch (InvalidDataException ex) { Say(ex.Message, true); }
+        };
+        editor.Text = Example;
+        editor.Select(0, 0);
     }
-    void Say(string why,bool bad){status.ForeColor=bad?Theme.WarningText:Theme.TextSecondary;status.Text=why;status.AccessibleName=why;}
+
+    void Say(string why, bool bad)
+    {
+        status.ForeColor = bad ? Theme.WarningText : Theme.TextSecondary;
+        status.Text = why;
+        status.AccessibleName = why;
+    }
+
     void Recheck()
     {
-        if(editor.Text==Example){add.Enabled=false;Say(I18n.T("This is an example: replace the addresses and keys with your own or paste a ready list.", "Это пример: замените адреса и ключи своими или вставьте готовый список."),false);return;}
-        try{int n=ProviderSetupForm.ParseList(editor.Text).Count;add.Enabled=true;Say(I18n.T($"Ready to add: {n} {Word(n)}.", $"Готово к добавлению: {n} {Word(n)}."),false);}
-        catch(InvalidDataException ex){add.Enabled=false;Say(ex.Message,true);}
+        if (editor.Text == Example)
+        {
+            add.Enabled = false;
+            Say(I18n.T("This is an example: replace the addresses and keys with your own or paste a ready list.", "Это пример: замените адреса и ключи своими или вставьте готовый список."), false);
+            return;
+        }
+        try
+        {
+            int n = ProviderSetupForm.ParseList(editor.Text).Count;
+            add.Enabled = true;
+            Say(I18n.T($"Ready to add: {n} {Word(n)}.", $"Готово к добавлению: {n} {Word(n)}."), false);
+        }
+        catch (InvalidDataException ex)
+        {
+            add.Enabled = false;
+            Say(ex.Message, true);
+        }
     }
-    static string Word(int n)=>!I18n.IsRu?(n==1?"service":"services"):n%10==1&&n%100!=11?"сервис":n%10 is >=2 and <=4&&(n%100<10||n%100>=20)?"сервиса":"сервисов";
+
+    static string Word(int n) => !I18n.IsRu ? (n == 1 ? "service" : "services") : n % 10 == 1 && n % 100 != 11 ? "сервис" : n % 10 is >= 2 and <= 4 && (n % 100 < 10 || n % 100 >= 20) ? "сервиса" : "сервисов";
 }
 
 // Dark system scrollbars for text boxes and lists on the dark dialogs (Windows 10 1809+). Older systems keep the default look.
 internal static class DarkScroll
 {
-    [System.Runtime.InteropServices.DllImport("uxtheme.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)] static extern int SetWindowTheme(IntPtr hwnd,string? app,string? idList);
-    [System.Runtime.InteropServices.DllImport("user32.dll")] internal static extern IntPtr SendMessage(IntPtr hwnd,int msg,IntPtr w,IntPtr l);
-    internal static void Set(IntPtr hwnd){try{SetWindowTheme(hwnd,"DarkMode_Explorer",null);}catch{/* No theme API: default scrollbars. */}}
-    internal static void Apply(Control c){if(c.IsHandleCreated)Set(c.Handle);c.HandleCreated+=(_,_)=>Set(c.Handle);}
+    [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] static extern int SetWindowTheme(IntPtr hwnd, string? app, string? idList);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] internal static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
+
+    internal static void Set(IntPtr hwnd)
+    {
+        try
+        {
+            SetWindowTheme(hwnd, "DarkMode_Explorer", null);
+        }
+        catch { /* No theme API: default scrollbars. */ }
+    }
+
+    internal static void Apply(Control c)
+    {
+        if (c.IsHandleCreated)
+            Set(c.Handle);
+        c.HandleCreated += (_, _) => Set(c.Handle);
+    }
 }

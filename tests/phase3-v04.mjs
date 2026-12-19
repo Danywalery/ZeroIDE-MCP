@@ -22,7 +22,7 @@ async function initStatus(token) {
 
 // rotate plainfull
 const out = execFileSync(process.execPath, [CLI, "rotate", "--id", TOKENS.plainfull.id, "--grace-min", "10", "--file", TF], { encoding: "utf8" });
-const newToken = (out.match(/TOKEN \(shown once[^\n]*: (apw_\S+)/) || [])[1];
+const newToken = (out.match(/TOKEN \(shown once[^\n]*: (zide_\S+)/) || [])[1];
 check("rotate produced a new token", !!newToken, out.slice(0, 120));
 let s = await initStatus(TOKENS.plainfull.token);
 check("old token still valid in grace period", s.status === 200, "HTTP " + s.status + " " + s.code);

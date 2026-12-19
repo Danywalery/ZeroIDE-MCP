@@ -34,6 +34,7 @@ try {
     [IO.File]::Copy((Join-Path $root 'installer\install.ps1'), (Join-Path $package 'installer\install.ps1'))
     [IO.File]::Copy((Join-Path $root 'AGENT_INSTALL.md'), (Join-Path $package 'AGENT_INSTALL.md'))
     [IO.File]::Copy((Join-Path $root 'server\server.mjs'), (Join-Path $package 'server\server.mjs'))
+    [IO.File]::Copy((Join-Path $root 'server\risk-rules.json'), (Join-Path $package 'server\risk-rules.json'))
     [IO.File]::WriteAllText((Join-Path $package 'server\node_modules\@modelcontextprotocol\sdk\package.json'), '{}')
     [IO.File]::WriteAllText((Join-Path $package 'docs\two words.txt'), 'a name with a space')
     [IO.File]::WriteAllBytes((Join-Path $package 'docs\empty.txt'), @())

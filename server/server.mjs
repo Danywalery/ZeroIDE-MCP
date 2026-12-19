@@ -27,7 +27,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -52,6 +52,17 @@ function normSwarmRole(raw) {
     .slice(0, 48);
 }
 
+// The key a swarm and a collaboration table know a member by: the token plus the agent name, or the MCP
+// session of an unnamed chat. swarm_board, swarm_consult, collab and the write guard in makeServer all use it,
+// so a subtask's files are writable by exactly the member who took it.
+function memberSeatKey(caller, explicitAgent, sessionId) {
+  const callerKey = String(caller?.tokenId || caller?.sub || caller?.label || "local").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 24) || "local";
+  const name = normSwarmRole(explicitAgent);
+  if (name && name !== "default") return "actor_" + callerKey + "_" + name;
+  const sid = String(sessionId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 36);
+  return sid ? "sess_" + sid : "actor_" + callerKey + "_stateless";
+}
+
 function createSwarmHub({ logDir, resolvePath, canonicalLoose, insideDir, onAudit }) {
   const boardFile = path.join(logDir, "swarm-rooms.json");
   const waiters = new Set();
@@ -68,9 +79,7 @@ function createSwarmHub({ logDir, resolvePath, canonicalLoose, insideDir, onAudi
         bindings: [...sessionBindings.entries()],
       };
       fs.mkdirSync(path.dirname(boardFile), { recursive: true });
-      const tmp = boardFile + ".tmp-" + process.pid;
-      fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf8");
-      fs.renameSync(tmp, boardFile);
+      writeJsonAtomic(boardFile, payload);
     } catch {}
   }
 
@@ -218,7 +227,7 @@ function createSwarmHub({ logDir, resolvePath, canonicalLoose, insideDir, onAudi
     return released;
   }
 
-  function checkWriteAllowed(targetFullPath, sessionId, callerAgentName) {
+  function checkWriteAllowed(targetFullPath, sessionId) {
     const targetCanon = canonicalLoose(targetFullPath);
     const callerBinding = sessionId ? sessionBindings.get(String(sessionId)) : null;
 
@@ -669,43 +678,1944 @@ function createSwarmHub({ logDir, resolvePath, canonicalLoose, insideDir, onAudi
 }
 
 
-function registerSwarmBoardTools({
-  reg,
-  z,
-  tr,
-  swarmHub,
-  loadPermissions,
-  resolvePath,
-  fileSha,
-  keepBeforeChange,
-  historyAppend,
-  audit,
-  textResult,
-  errResult,
-  nodeSearchFiles,
-  confineTargetPath,
-  selfProtection,
-  protectedPathResult,
-  sessionRef,
-  projectDir,
-  onActorKey,
-}) {
+/* ------------------------- collaboration table (v0.7, beta) ------------------------- */
+// Several AI chats work on one task as equals, with no coordinator. The server is the referee: it keeps the table's
+// whole state in a file (logs/collab/<id>.json), not in any model's context, moves the table through its phases when
+// the members present are ready, and ends every answer with the next step for that member. Nothing closes on a timer:
+// a member may join in any phase and catches up from the state. A chat that lost its context joins again with the
+// same token and agent name and gets its seat back; another chat can take over a seat that was left or that the owner
+// marked away. The owner can reopen a closed table to finish its work: the earlier members are retired and new chats
+// take their seats (reopenTable). Protocol, owner routes and the tray spec: docs/COLLAB_MODE.md.
+const COLLAB_PULSE_MS = 45000;
+const COLLAB_IDLE_PULSES = 40;                      // ~30 min of waiting with nothing new: the agent is told to end its turn
+const COLLAB_PULSE_MAX_MS = 240000;     // the longest a wait is held, and only once the client has shown it gets answers that long
+const COLLAB_PROGRESS_MS = 20000;       // a held wait sends notifications/progress this often when the client asked for progress
+const COLLAB_QUIET_MS = 10 * 60 * 1000; // a member with work and no call for this long is shown as quiet (maybe out of steps)
+const COLLAB_REPLIES = new Map();       // requestId → the first answer: a call repeated after a lost connection is not done twice
+const COLLAB_KEEP_CLOSED_MS = 30 * 24 * 3600 * 1000; // closed tables stay readable for a month: the tray lists them under «Past tables»
+const COLLAB_TASK_MAX = 8000;                         // the owner's task, in characters
+const COLLAB_ATTACH_MAX = 10;                         // attachments in the current version of the task
+const COLLAB_ATTACH_BYTES = 20 * 1024 * 1024;         // one attachment
+const COLLAB_ATTACH_TEXT_BYTES = 200 * 1024;          // a text attachment is read whole up to this size
+const COLLAB_INCOMING_TTL_MS = 24 * 3600 * 1000;      // files the tray copied for a table write that never came
+const COLLAB_POST_MAX = 4000;
+const COLLAB_IDEA_MAX = { brief: 1500, lead: 6000, full: 8000 };
+const COLLAB_PHASES = {
+  full: ["gather", "ideas", "discuss", "decide", "plan", "work", "wrapup"],
+  discuss: ["gather", "ideas", "discuss", "decide", "wrapup"],
+  work: ["gather", "plan", "work", "wrapup"],
+  split: ["gather", "split", "work", "wrapup"],   // «split work»: the members split the task into parts, each does a part their own way, no votes, no reviews
+};
+const COLLAB_INBOX_MAX = 6;    // table posts shown in the answer of another ZeroIDE tool
+const COLLAB_QUIET_CALLS = 12; // tool calls without a word to the table before a member working on a part is reminded to report
+const COLLAB_POST_TYPES = ["critique", "question", "answer", "proposal", "agree", "result", "blocker", "info", "summary"];
+const COLLAB_DISCUSS_TYPES = new Set(["critique", "question", "answer", "proposal", "agree", "info", "idea"]);
+const COLLAB_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+function collabPhaseName(p) {
+  return ({
+    gather: tr("Gathering", "Сбор"), ideas: tr("Ideas", "Идеи"), discuss: tr("Discussion", "Обсуждение"),
+    decide: tr("Decision", "Решение"), plan: tr("Plan", "План"), split: tr("Split", "Распределение"), work: tr("Work", "Работа"),
+    wrapup: tr("Wrap-up", "Итог"), closed: tr("Closed", "Закрыт"),
+  })[p] || p;
+}
+function collabScenarioName(s) {
+  return ({ full: tr("discussion + work", "обсуждение + работа"), discuss: tr("discussion only", "только обсуждение"), work: tr("straight to work", "сразу к работе"), split: tr("split work", "раздельная работа") })[s] || s;
+}
+// The two kinds of table the owner picks when creating one: «solve» (ideas, discussion, vote, then joint work with
+// reviews) and «split» (the members split the task themselves and each does a part their own way).
+function collabModeName(t) {
+  return t && t.scenario === "split" ? tr("Split work", "Раздельная работа") : tr("Joint solution", "Общее решение");
+}
+function collabTypeName(type) {
+  const names = {
+    brief: tr("TASK", "ЗАДАЧА"), idea: tr("IDEA", "ИДЕЯ"), critique: tr("CRITIQUE", "КРИТИКА"), question: tr("QUESTION", "ВОПРОС"),
+    answer: tr("ANSWER", "ОТВЕТ"), proposal: tr("PROPOSAL", "ПРЕДЛОЖЕНИЕ"), agree: tr("AGREE", "СОГЛАСЕН"), result: tr("RESULT", "РЕЗУЛЬТАТ"),
+    blocker: tr("BLOCKER", "БЛОКЕР"), info: tr("INFO", "ИНФО"), summary: tr("SUMMARY", "ИТОГ"), owner: tr("FROM THE OWNER", "ОТ ВЛАДЕЛЬЦА"),
+    decision: tr("DECISION", "РЕШЕНИЕ"), phase: tr("PHASE", "ФАЗА"), task: tr("SUBTASKS", "ПОДЗАДАЧИ"), progress: tr("PROGRESS", "ПРОГРЕСС"),
+    submit: tr("FOR REVIEW", "НА РЕВЬЮ"), review: tr("REVIEW", "РЕВЬЮ"),
+  };
+  return names[type] || String(type || "").toUpperCase();
+}
+function collabTaskStatus(s) {
+  return ({ open: tr("free", "свободна"), claimed: tr("in progress", "в работе"), review: tr("in review", "на ревью"), done: tr("done", "готова"), dropped: tr("dropped", "снята") })[s] || s;
+}
+
+// Tokens of text a model reads or writes, estimated per kind of character: Latin text and code ≈4 characters a token,
+// Cyrillic ≈2.3, anything else (CJK, emoji) ≈1.5. It is an estimate of the text that went through ZeroIDE, not the
+// provider's bill: the model's own reasoning and the context it re-reads on every step are not in it.
+function collabEstTokens(text) {
+  const s = String(text || "");
+  if (!s) return 0;
+  let ascii = 0, cyr = 0, other = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 128) ascii++;
+    else if (c >= 0x400 && c <= 0x52f) cyr++;
+    else if (c >= 0xdc00 && c <= 0xdfff) continue; // the second half of a surrogate pair is counted with the first
+    else other++;
+  }
+  return ascii / 4 + cyr / 2.3 + other / 1.5;
+}
+
+function createCollabHub({ logDir, resolvePath, canonicalLoose, insideDir, onAudit }) {
+  const dir = path.join(logDir, "collab");
+  // The owner's attachments: the tray copies a file to incoming/<guid>.blob, the server moves it to <tableId>/<id>.blob.
+  const filesDir = path.join(logDir, "collab-files");
+  const incomingDir = path.join(filesDir, "incoming");
+  const unsaved = new Set(); // tables whose last write to disk failed
+  const tables = new Map();
+  const waiters = new Set();
+  const pulseMs = Math.max(200, Number(process.env.MCP_COLLAB_PULSE_MS) || COLLAB_PULSE_MS);
+  const mergeWindowMs = Math.max(1, Number(process.env.MCP_COLLAB_MERGE_WINDOW_SEC) || 420) * 1000; // 7 min
+  // A wait grows past the base pulse only for a client that has shown it gets long answers. With a test pulse set and
+  // no maximum given, it does not grow at all.
+  const pulseMaxMs = Math.max(pulseMs, Number(process.env.MCP_COLLAB_PULSE_MAX_MS) || (process.env.MCP_COLLAB_PULSE_MS ? pulseMs : COLLAB_PULSE_MAX_MS));
+  const idleMs = Math.max(pulseMs, Number(process.env.MCP_COLLAB_IDLE_MS) || pulseMs * COLLAB_IDLE_PULSES); // by the clock, not by the number of pulses
+  const quietMs = Math.max(1000, (Number(process.env.MCP_COLLAB_QUIET_SEC) || 0) * 1000 || COLLAB_QUIET_MS);
+  const nowIso = () => new Date().toISOString();
+  const clip = (s, n) => String(s == null ? "" : s).trim().slice(0, n);
+  const isOpen = (t) => !!t && t.status !== "closed";
+  const active = (t) => Object.values(t.members).filter((m) => m.status === "active");
+  // Members of the current round: a reopened table keeps its earlier members, marked retired, for the record.
+  const seated = (t) => Object.values(t.members).filter((m) => !m.retired).length;
+  const byHandle = (t, h) => Object.values(t.members).find((m) => m.handle === h) || null;
+  const phasesOf = (t) => (COLLAB_PHASES[t.scenario] || COLLAB_PHASES.full).filter((p) => p !== "ideas" || t.ideasMode !== "skip");
+  const isSplit = (t) => t.scenario === "split";
+  const leadOf = (t) => active(t).sort((a, b) => String(a.joinedAt).localeCompare(String(b.joinedAt)))[0] || null;
+  const ago = (iso) => { const min = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000)); return min < 1 ? tr("just now", "только что") : tr(min + " min ago", min + " мин назад"); };
+  const fail = (code, en, ru) => ({ ok: false, code, message: `${tr("DENIED", "ОТКАЗ")} [${code}]: ${tr(en, ru)}` });
+  // A member who has work (a subtask, or the table waits for them) and made no call for a while: maybe out of steps.
+  // The server cannot know that it is the step limit, so it only says «quiet».
+  const isQuiet = (m) => { const last = Date.parse(m.lastCallAt || m.lastSeenAt || 0); return m.status === "active" && m.state !== "waiting" && last > 0 && Date.now() - last >= quietMs; };
+  const holdsWork = (t, m) => t.tasks.some((x) => x.owner === m.handle && x.status === "claimed") || waitingFor(t).includes("@" + m.handle);
+  const shownState = (t, m) => (isOpen(t) && isQuiet(m) && holdsWork(t, m) ? "quiet" : m.state);
+
+  const saveTimers = new Map();
+  function cancelSave(id) {
+    const pending = saveTimers.get(id);
+    if (pending) { clearTimeout(pending); saveTimers.delete(id); }
+  }
+  function save(t, { touch = true } = {}) {
+    cancelSave(t.id);
+    if (touch) t.updatedAt = nowIso();
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, t.id + ".json");
+      writeJsonAtomic(file, t);
+      unsaved.delete(t.id);
+      return true;
+    } catch {
+      unsaved.add(t.id);
+      return false;
+    }
+  }
+
+  // Counters and pulse lengths change on every call: they are written a moment later, together, not once per call.
+  function saveSoon(t) {
+    if (saveTimers.has(t.id)) return;
+    const h = setTimeout(() => { saveTimers.delete(t.id); if (tables.get(t.id) === t) save(t); }, 1500);
+    if (h.unref) h.unref();
+    saveTimers.set(t.id, h);
+  }
+
+  const tableId = /^t_[a-f0-9]+$/;
+  const snapshotFile = (id) => path.join(dir, id + ".json");
+  const closedStamp = (t) => [t.closedAt, t.updatedAt].find((s) => typeof s === "string" && Number.isFinite(Date.parse(s))) || "";
+  const reopenCount = (t) => Array.isArray(t.reopens) ? t.reopens.length : 0;
+  function deleteAfterMs(t) {
+    if (isOpen(t) || t.keepForever === true) return null;
+    const closedMs = Date.parse(closedStamp(t));
+    const deadline = closedMs + COLLAB_KEEP_CLOSED_MS;
+    return Number.isFinite(closedMs) && deadline <= 8.64e15 ? deadline : null;
+  }
+  function removeClosed(t) {
+    if (isOpen(t) || !tableId.test(t.id)) return false;
+    const file = snapshotFile(t.id);
+    const trash = file + ".deleting";
+    let moved = false;
+    try {
+      if (!fs.lstatSync(dir).isDirectory() || !fs.lstatSync(file).isFile() || fs.existsSync(trash)) return false;
+      // Acquire the snapshot before touching attachments. A restart finishes deletion from this marker.
+      fs.renameSync(file, trash);
+      moved = true;
+      if (!dropFiles(t.id)) throw new Error("could not delete table attachments");
+      fs.unlinkSync(trash);
+    } catch {
+      if (moved) { try { fs.renameSync(trash, file); } catch {} }
+      return false;
+    }
+    cancelSave(t.id);
+    unsaved.delete(t.id);
+    tables.delete(t.id);
+    return true;
+  }
+  function pruneClosed() {
+    const now = Date.now();
+    for (const t of tables.values()) {
+      const deadline = deleteAfterMs(t);
+      if (deadline !== null && deadline <= now) removeClosed(t);
+    }
+  }
+
+  // Restore saved tables and finish any deletion interrupted before it cleared its marker.
+  try {
+    if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+      for (const f of fs.readdirSync(dir)) {
+        if (/^t_[a-f0-9]+\.json\.deleting$/.test(f)) {
+          const id = f.slice(0, -".json.deleting".length);
+          try {
+            const marker = path.join(dir, f);
+            if (fs.lstatSync(marker).isFile() && !fs.existsSync(snapshotFile(id)) && dropFiles(id)) fs.unlinkSync(marker);
+          } catch {}
+          continue;
+        }
+        if (!/^t_[a-f0-9]+\.json$/.test(f)) continue;
+        const file = path.join(dir, f);
+        try {
+          if (!fs.lstatSync(file).isFile()) continue;
+          const t = JSON.parse(fs.readFileSync(file, "utf8"));
+          if (t?.id === f.slice(0, -5) && t.members) tables.set(t.id, t);
+        } catch {}
+      }
+    }
+  } catch {}
+  pruneClosed();
+  setInterval(pruneClosed, 60_000).unref();
+
+  // Attachment files: a table's folder goes with the table; what the tray copied for a write that never came is
+  // removed a day later.
+  function dropFiles(id) {
+    if (!tableId.test(id)) return false;
+    try {
+      const root = fs.lstatSync(filesDir, { throwIfNoEntry: false });
+      if (!root) return true;
+      if (!root.isDirectory()) return false; // never traverse a redirected storage root
+      fs.rmSync(path.join(filesDir, id), { recursive: true, force: true });
+      return true;
+    } catch { return false; }
+  }
+  function pruneIncoming() {
+    try {
+      for (const f of fs.readdirSync(incomingDir)) {
+        const p = path.join(incomingDir, f);
+        try { if (Date.now() - fs.statSync(p).mtimeMs > COLLAB_INCOMING_TTL_MS) fs.unlinkSync(p); } catch {}
+      }
+    } catch {}
+  }
+  try {
+    if (fs.lstatSync(filesDir, { throwIfNoEntry: false })?.isDirectory()) {
+      for (const id of fs.readdirSync(filesDir)) if (tableId.test(id) && !tables.has(id) && !fs.existsSync(snapshotFile(id))) dropFiles(id);
+    }
+  } catch {}
+  pruneIncoming();
+
+  function wake(t) {
+    for (const w of [...waiters]) if (w.tableId === t.id) { try { w.check(); } catch {} }
+  }
+  function findTable(ref) {
+    const r = String(ref || "").trim().replace(/^#/, "");
+    if (!r) return null;
+    for (const t of tables.values()) if (t.id === r || String(t.code).toUpperCase() === r.toUpperCase()) return t;
+    return null;
+  }
+  function seatOf(seat) {
+    for (const t of tables.values()) {
+      if (!isOpen(t)) continue;
+      const m = t.members[seat];
+      if (m && m.status !== "left") return { t, m };
+    }
+    return null;
+  }
+  function newCode() {
+    for (let i = 0; i < 50; i++) {
+      let c = "";
+      for (const b of crypto.randomBytes(4)) c += COLLAB_CODE_CHARS[b % COLLAB_CODE_CHARS.length];
+      if (![...tables.values()].some((t) => isOpen(t) && t.code === c)) return c;
+    }
+    return crypto.randomBytes(3).toString("hex").toUpperCase();
+  }
+  function uniqueHandle(t, name) {
+    let base = normSwarmRole(name) || "agent";
+    if (["owner", "system", "all", "table"].includes(base)) base = "agent";
+    let h = base;
+    for (let i = 2; Object.values(t.members).some((m) => m.handle === h); i++) h = base + "-" + i;
+    return h;
+  }
+  function addPost(t, p) {
+    t.seq += 1;
+    const post = { seq: t.seq, ts: nowIso(), from: p.from, type: p.type, text: clip(p.text, 8000) };
+    if (p.to) post.to = p.to;
+    if (p.replyTo) post.replyTo = Number(p.replyTo);
+    if (p.task) post.task = p.task;
+    t.posts.push(post);
+    if (t.posts.length > 600) t.posts.splice(0, t.posts.length - 600);
+    if (p.from !== "system" && p.from !== "owner") t.postsCount = (t.postsCount || 0) + 1;
+    return post;
+  }
+  const sys = (t, text, type = "phase") => addPost(t, { from: "system", type, text });
+
+  // A new table, not yet in the list and not yet written: createTable (an agent's join) adds and writes it at once,
+  // owner.create first gives it its attachments and writes it once, checked.
+  function buildTable({ title, task, mode, scenario, ideasMode, expected, maxRounds, budget, createdBy } = {}) {
+    const split = mode === "split" || scenario === "split";
+    const t = {
+      version: 1, usageVersion: 2, quietAfterSec: Math.round(quietMs / 1000),
+      id: "t_" + crypto.randomBytes(4).toString("hex"),
+      code: newCode(),
+      title: clip(title, 120) || tr("Shared task", "Общая задача"),
+      task: clip(task, 8000),
+      mode: split ? "split" : "solve",
+      scenario: split ? "split" : (COLLAB_PHASES[scenario] ? scenario : "full"),
+      ideasMode: ["brief", "full", "lead", "skip"].includes(ideasMode) ? ideasMode : "brief",
+      expected: Number(expected) >= 2 ? Math.min(8, Math.floor(Number(expected))) : null,
+      maxRounds: Math.max(1, Math.min(5, Math.floor(Number(maxRounds) || 2))),
+      budget: {
+        maxPosts: Number(budget && budget.maxPosts) > 0 ? Math.floor(budget.maxPosts) : null,
+        maxMinutes: Number(budget && budget.maxMinutes) > 0 ? Math.floor(budget.maxMinutes) : null,
+      },
+      budgetHit: false,
+      createdAt: nowIso(), createdBy: createdBy || "owner", updatedAt: nowIso(), closedAt: null, closedBy: null,
+      status: "open", paused: false, phase: "gather", phaseSince: nowIso(), round: 1, roundStartSeq: 0,
+      seq: 0, postsCount: 0, members: {}, posts: [], ideas: {}, revealed: false, options: [], votes: {}, decided: false,
+      pendingOwner: null, decisions: [], notes: {}, tasks: [], taskSeq: 0, leases: {}, summarySeq: 0, summary: "",
+    };
+    sys(t, tr(`Table «${t.title}» #${t.code} is open (${collabScenarioName(t.scenario)}).`, `Стол «${t.title}» #${t.code} открыт (${collabScenarioName(t.scenario)}).`));
+    return t;
+  }
+  const auditCreate = (t) => onAudit?.({ event: "collab.create", table: t.id, mode: t.mode, scenario: t.scenario, by: t.createdBy === "owner" ? "owner" : "agent", ok: true });
+  function createTable(o) {
+    const t = buildTable(o);
+    tables.set(t.id, t);
+    save(t);
+    auditCreate(t);
+    return t;
+  }
+
+  function addOption(t, prefix, author, text, seq) {
+    const id = prefix + (t.options.filter((o) => o.id.startsWith(prefix)).length + 1);
+    const first = String(text).split(/\r?\n/).find((l) => l.trim()) || String(text);
+    t.options.push({ id, author, seq, label: clip(first, 140), text: clip(text, 8000) });
+    const p = t.posts.find((x) => x.seq === seq);
+    if (p) p.option = id;
+    return id;
+  }
+  function reveal(t) {
+    if (t.revealed) return;
+    t.revealed = true;
+    const list = Object.entries(t.ideas).filter(([, v]) => !v.late).sort((a, b) => String(a[1].at).localeCompare(String(b[1].at)));
+    sys(t, list.length
+      ? tr(`Ideas are open: ${list.length}. Each one is an option for the vote (I1, I2, …).`, `Идеи открыты: ${list.length}. Каждая — вариант для голосования (I1, I2, …).`)
+      : tr("No ideas were written.", "Идей не написано."));
+    for (const [h, v] of list) {
+      const p = addPost(t, { from: h, type: "idea", text: v.text });
+      v.seq = p.seq;
+      addOption(t, "I", h, v.text, p.seq);
+    }
+  }
+  function recordDecision(t, { by, option, text }) {
+    const opt = option ? t.options.find((o) => o.id === option) : null;
+    const extra = clip(text, 8000);
+    const body = opt ? opt.text + (extra ? "\n" + tr("Owner: ", "Владелец: ") + extra : "") : extra;
+    const d = { id: "D" + (t.decisions.length + 1), by, option: opt ? opt.id : null, author: opt ? opt.author : null, label: opt ? opt.label : clip(extra, 140), text: clip(body, 8000), at: nowIso() };
+    t.decisions.push(d);
+    const p = addPost(t, { from: by === "owner" ? "owner" : "system", type: "decision", text: `${d.id}: ` + (opt ? `${opt.id} @${opt.author} — ` : "") + d.label });
+    d.seq = p.seq;
+    onAudit?.({ event: "collab.decision", table: t.id, decision: d.id, by, option: d.option, ok: true });
+    return d;
+  }
+  function tally(t, act) {
+    const n = t.options.length, score = {};
+    for (const o of t.options) score[o.id] = 0;
+    for (const m of act) (t.votes[m.handle] || []).forEach((id, i) => { if (id in score) score[id] += n - i; });
+    const max = Math.max(...Object.values(score));
+    return { score, top: Object.keys(score).filter((k) => score[k] === max) };
+  }
+  const spokeThisRound = (t, m) => m.ready === "discuss" || t.posts.some((p) => p.seq > t.roundStartSeq && p.from === m.handle && COLLAB_DISCUSS_TYPES.has(p.type));
+
+  function phaseIntro(t) {
+    const lead = leadOf(t);
+    switch (t.phase) {
+      case "ideas":
+        if (t.ideasMode === "lead") return tr(`Phase: Ideas. @${lead ? lead.handle : "?"} writes a draft solution; the others will take it apart in the discussion.`, `Фаза: Идеи. @${lead ? lead.handle : "?"} пишет черновик решения; остальные разберут его в обсуждении.`);
+        if (t.ideasMode === "full") return tr("Phase: Ideas. Everyone writes a full solution blind (action idea). The ideas open together when everyone has written.", "Фаза: Идеи. Каждый пишет полное решение вслепую (action idea). Идеи откроются разом, когда напишут все.");
+        return tr("Phase: Ideas. Everyone writes their approach blind, in short theses (action idea): approach, key decision, main risk, size of work. The ideas open together when everyone has written.", "Фаза: Идеи. Каждый пишет свой подход вслепую, короткими тезисами (action idea): подход, ключевое решение, главный риск, объём работы. Идеи откроются разом, когда напишут все.");
+      case "discuss": return tr(`Phase: Discussion, round 1 of ${t.maxRounds}. Take the options apart: strengths, risks, objections, questions; an improved option goes as type proposal. Nothing to add — action ready.`, `Фаза: Обсуждение, раунд 1 из ${t.maxRounds}. Разберите варианты: сильные стороны, риски, возражения, вопросы; улучшенный вариант — типом proposal. Нечего добавить — action ready.`);
+      case "decide": return t.options.length
+        ? tr("Phase: Decision. Rank the options with action vote, best first. A tie goes to the owner.", "Фаза: Решение. Ранжируйте варианты через action vote, лучший первым. Ничью решает владелец.")
+        : tr("Phase: Decision. There are no options yet: post one as type proposal.", "Фаза: Решение. Вариантов пока нет: предложите вариант типом proposal.");
+      case "split": return tr("Phase: Split. Agree who does which part of the common task. Take your part with task add (title, detail, files, claim: true) or task claim; parts are not voted on. When you have your part and the split suits you — action ready.", "Фаза: Распределение. Договоритесь, кто какую часть общей задачи делает. Свою часть берите через task add (title, detail, files, claim: true) или task claim; за части не голосуют. Когда у тебя есть своя часть и раздел устраивает — action ready.");
+      case "plan": return tr("Phase: Plan. Split the work into subtasks (task add: title, detail, files, deps). When the plan suits you — action ready.", "Фаза: План. Разбейте работу на подзадачи (task add: title, detail, files, deps). Когда план устраивает — action ready.");
+      case "work": if (isSplit(t)) return tr("Phase: Work. Everyone does their own part their own way, with no approval. Stay in touch: task update after each notable step (everyone sees it), agreements on the joints — post type info and a note; table messages come in the answers of every ZeroIDE tool. Part done — task submit.", "Фаза: Работа. Каждый делает свою часть по-своему, без согласований. Будьте на связи: task update после каждого заметного шага (его видят все), договорённости о стыках — post типом info и заметка (note); сообщения стола приходят в ответах любых инструментов ZeroIDE. Часть готова — task submit.");
+        return tr("Phase: Work. Take a free subtask (task claim), record progress (task update — your restore point), hand it in (task submit) and review someone else's (task review).", "Фаза: Работа. Берите свободные подзадачи (task claim), записывайте прогресс (task update — точка восстановления), сдавайте (task submit) и проверяйте чужие (task review).");
+      case "wrapup": return tr("Phase: Wrap-up. One member writes the joint summary (post type summary), the others read it and confirm with ready.", "Фаза: Итог. Один участник пишет общий итог (post type summary), остальные читают и подтверждают через ready.");
+      default: return collabPhaseName(t.phase);
+    }
+  }
+
+  // Does the current phase have what it needs? Discussion rounds move on here as a side effect.
+  function phaseDone(t) {
+    const act = active(t);
+    const joined = seated(t);
+    switch (t.phase) {
+      case "gather": return act.length >= 2 && (!t.expected || joined >= t.expected);
+      case "ideas": {
+        if (!act.length) return false;
+        if (t.ideasMode === "lead") { const lead = leadOf(t); return !!(lead && t.ideas[lead.handle]); }
+        if (t.expected && joined < t.expected) return false;
+        return act.every((m) => t.ideas[m.handle]);
+      }
+      case "discuss": {
+        if (!act.length) return false;
+        if (act.every((m) => m.ready === "discuss")) return true;
+        if (!act.every((m) => spokeThisRound(t, m))) return false;
+        if (t.round >= t.maxRounds) return true;
+        t.round += 1;
+        sys(t, tr(`Round ${t.round} of ${t.maxRounds}: answer what was said to you, refine the options or agree. Nothing to add — action ready.`, `Раунд ${t.round} из ${t.maxRounds}: ответь на то, что сказали тебе, уточни варианты или согласись. Нечего добавить — action ready.`));
+        t.roundStartSeq = t.seq;
+        return false;
+      }
+      case "decide": {
+        if (t.decided) return true;
+        if (t.pendingOwner || !t.options.length || !act.length) return false;
+        if (!act.every((m) => Array.isArray(t.votes[m.handle]))) return false;
+        const { score, top } = tally(t, act);
+        if (top.length === 1) { recordDecision(t, { by: "vote", option: top[0] }); t.decided = true; return true; }
+        t.pendingOwner = { kind: "tie", options: top, score, at: nowIso() };
+        sys(t, tr(`Tie between ${top.join(", ")}: the owner decides.`, `Ничья между ${top.join(", ")}: решает владелец.`));
+        onAudit?.({ event: "collab.tie", table: t.id, options: top, ok: true });
+        return false;
+      }
+      case "plan": return t.tasks.some((x) => x.status !== "dropped") && act.length > 0 && act.every((m) => m.ready === "plan");
+      case "split": {
+        // After a reopen a part done in the earlier round does not count: each member needs a part of what is left.
+        const live = t.tasks.filter((x) => x.status !== "dropped" && !(x.earlierRound && x.status === "done"));
+        return live.length > 0 && act.length > 0 && act.every((m) => m.ready === "split" && live.some((x) => x.owner === m.handle));
+      }
+      case "work": return t.tasks.some((x) => x.status !== "dropped") && t.tasks.every((x) => x.status === "done" || x.status === "dropped");
+      case "wrapup": return t.summarySeq > 0 && act.length > 0 && act.every((m) => m.ready === "wrapup");
+      default: return false;
+    }
+  }
+  function enterNext(t) {
+    const list = phasesOf(t);
+    const i = list.indexOf(t.phase);
+    if (t.phase === "ideas") reveal(t);
+    // A reopened table gathers its new members, then goes back to where the work is (resumePhaseOf).
+    const resume = t.phase === "gather" && list.includes(t.resumePhase) ? t.resumePhase : null;
+    if (!resume && (i < 0 || i + 1 >= list.length)) { closeTable(t, "done"); return false; }
+    t.phase = resume || list[i + 1];
+    delete t.resumePhase;
+    t.phaseSince = nowIso();
+    for (const m of Object.values(t.members)) m.ready = null;
+    if (t.phase === "decide") { t.votes = {}; t.decided = false; t.pendingOwner = null; }
+    if (t.phase === "discuss") t.round = 1;
+    sys(t, phaseIntro(t));
+    if (t.phase === "discuss") t.roundStartSeq = t.seq;
+    onAudit?.({ event: "collab.phase", table: t.id, phase: t.phase, ok: true });
+    return true;
+  }
+  function advance(t) {
+    if (!isOpen(t) || t.paused) return;
+    for (let guard = 0; guard < 10 && isOpen(t) && phaseDone(t); guard++) if (!enterNext(t)) break;
+  }
+  function closeTable(t, how, text) {
+    if (!isOpen(t)) return;
+    t.status = "closed"; t.phase = "closed"; t.closedAt = nowIso(); t.closedBy = how; t.leases = {};
+    for (const m of Object.values(t.members)) if (m.status === "active") m.state = "done";
+    sys(t, tr("The table is closed.", "Стол закрыт.") + (text ? " " + clip(text, 2000) : "") + (t.summary ? "\n" + tr("Summary: ", "Итог: ") + clip(t.summary, 3000) : ""));
+    save(t); wake(t);
+    onAudit?.({ event: "collab.close", table: t.id, how, ok: true });
+  }
+  // Where a reopened table goes once its new members gather: split work goes back to splitting what is left, a table
+  // that already decided or planned goes back to the plan, any other starts its phases over.
+  function resumePhaseOf(t) {
+    const list = phasesOf(t);
+    if (list.includes("split")) return "split";
+    if (list.includes("plan") && (t.decisions.length || t.tasks.length)) return "plan";
+    return list[1] || "wrapup";
+  }
+  // The owner opens a closed table again to finish its work. The earlier members are marked retired (their chats are
+  // gone) and their unfinished parts are freed; new chats join with the table's phrase, and a chat with a retired
+  // member's agent name takes that seat (join). Parts, notes, decisions and the feed stay; the earlier summary moves to
+  // t.reopens. A table that was never reopened behaves exactly as before.
+  function reopenTable(t, text) {
+    const now = nowIso();
+    const prev = Object.values(t.members).filter((m) => !m.retired);
+    for (const m of prev) Object.assign(m, { status: "left", state: "done", ready: null, retired: true, retiredAt: now });
+    const gone = new Set(prev.map((m) => m.handle));
+    for (const tk of t.tasks) {
+      if (tk.status === "done") tk.earlierRound = true;
+      if (tk.status === "claimed" && gone.has(tk.owner)) { tk.freedFrom = tk.owner; tk.status = "open"; tk.owner = null; }
+    }
+    (t.reopens = t.reopens || []).push({ at: now, closedAt: t.closedAt, closedBy: t.closedBy, summary: t.summary || "", members: [...gone] });
+    const oldCode = t.code;
+    if ([...tables.values()].some((x) => x !== t && isOpen(x) && x.code === t.code)) t.code = newCode();
+    const resume = resumePhaseOf(t);
+    if (resume !== "split" && resume !== "plan") Object.assign(t, { ideas: {}, revealed: false, votes: {}, decided: false });
+    Object.assign(t, {
+      status: "open", phase: "gather", phaseSince: now, resumePhase: resume, reopenedAt: now, closedAt: null, closedBy: null,
+      summary: "", summarySeq: 0, expected: null, round: 1, roundStartSeq: t.seq, paused: false, budgetHit: false,
+      postsBase: t.postsCount || 0, pendingOwner: null, leases: {},
+    });
+    const names = [...gone].map((h) => "@" + h).join(", ") || "—";
+    const renamed = t.code !== oldCode;
+    const note = clip(text, 2000);
+    sys(t, tr(
+      `The owner reopened table #${t.code}${renamed ? ` (was #${oldCode})` : ""}. The earlier members (${names}) are retired; new chats join with the table's phrase. A chat with the same agent name as a retired member takes that seat, with its parts and restore point; any other chat gets a seat of its own. Done parts stay done. After the gathering: ${collabPhaseName(resume)}.`,
+      `Владелец открыл стол #${t.code}${renamed ? ` (был #${oldCode})` : ""} заново. Прежний состав (${names}) выбыл; новые чаты подключаются по фразе стола. Чат с тем же именем агента, что у выбывшего, садится на его место — с его частями и точкой восстановления; любой другой чат получает своё место. Готовые части остаются готовыми. После сбора: ${collabPhaseName(resume)}.`)
+      + (note ? "\n" + tr("Owner: ", "Владелец: ") + note : ""));
+    // The caller writes the table, wakes the waiters and logs the event: owner.reopen, with a new task in the same write.
+    return { event: "collab.reopen", table: t.id, retired: gone.size, resume, ok: true };
+  }
+  function budgetCheck(t) {
+    if (t.budgetHit || t.paused) return;
+    const b = t.budget || {};
+    // A reopened table counts its budget from the reopening.
+    const minutes = (Date.now() - Date.parse(t.reopenedAt || t.createdAt)) / 60000;
+    if ((b.maxPosts && (t.postsCount || 0) - (t.postsBase || 0) >= b.maxPosts) || (b.maxMinutes && minutes >= b.maxMinutes)) {
+      t.budgetHit = true; t.paused = true;
+      sys(t, tr("The table's budget is used up: paused until the owner decides.", "Бюджет стола исчерпан: пауза до решения владельца."));
+      onAudit?.({ event: "collab.budget", table: t.id, ok: true });
+    }
+  }
+  const commit = (t, m) => { if (m) m.quietCalls = 0; budgetCheck(t); advance(t); save(t); wake(t); return { ok: true, t, m }; };
+
+  // ---- files: a claimed subtask holds its files, like a swarm lease
+  function leaseOf(raw) {
+    const full = resolvePath(raw);
+    let isDir;
+    try { isDir = fs.statSync(full).isDirectory(); } catch { isDir = /[\\/]$/.test(raw) || !path.extname(full); }
+    return { rawPath: full, canonPath: canonicalLoose(full), isDir };
+  }
+  const overlaps = (a, b) => a.canonPath === b.canonPath || (a.isDir && insideDir(a.canonPath, b.canonPath)) || (b.isDir && insideDir(b.canonPath, a.canonPath));
+  function leaseConflict(t, files, handle) {
+    for (const raw of files || []) {
+      const want = leaseOf(raw);
+      for (const other of tables.values()) {
+        if (!isOpen(other)) continue;
+        for (const l of Object.values(other.leases)) {
+          if (other === t && l.owner === handle) continue;
+          if (overlaps(l, want)) return { path: want.rawPath, owner: l.owner, task: l.task, sameTable: other === t };
+        }
+      }
+    }
+    return null;
+  }
+  function releaseTaskLeases(t, taskId) { for (const [k, l] of Object.entries(t.leases)) if (l.task === taskId) delete t.leases[k]; }
+  function checkWriteAllowed(targetFullPath, seat) {
+    const canon = canonicalLoose(targetFullPath);
+    for (const t of tables.values()) {
+      if (!isOpen(t)) continue;
+      for (const l of Object.values(t.leases)) {
+        const hit = l.isDir ? (l.canonPath === canon || insideDir(l.canonPath, canon)) : l.canonPath === canon;
+        if (!hit) continue;
+        const me = seat ? t.members[seat] : null;
+        if (me && me.status === "active" && me.handle === l.owner) return { ok: true };
+        if (me) return { ok: false, owner: l.owner, message: tr(`DENIED [COLLAB_FILE_TAKEN]: at table #${t.code} this path belongs to @${l.owner} (${l.task}). Work in your own files or ask @${l.owner}: collab({ action: "post", type: "question", to: "${l.owner}", text }).`, `ОТКАЗ [COLLAB_FILE_TAKEN]: за столом #${t.code} этот путь закреплён за @${l.owner} (${l.task}). Работай в своих файлах или спроси @${l.owner}: collab({ action: "post", type: "question", to: "${l.owner}", text }).`) };
+        return { ok: false, owner: l.owner, message: tr("DENIED [FILE_BUSY_OTHER_SESSION]: another task on this PC is working on this file right now. Continue only your own task (do NOT call collab) or ask the user.", "ОТКАЗ [FILE_BUSY_OTHER_SESSION]: этот файл сейчас занят другой задачей на этом ПК. Продолжай только свою задачу (НЕ вызывай collab) или уточни у пользователя.") };
+      }
+    }
+    return { ok: true };
+  }
+
+  // ---- members
+  function ctxOf(seat) {
+    const s = seatOf(seat);
+    if (!s) return fail("NOT_AT_TABLE", 'this chat does not sit at any table. Join with collab action "join" only if the user asked for collaboration mode, and pass the same `agent` name in every call.', 'этот чат не сидит ни за одним столом. Подключайся через collab action "join", только если пользователь просил режим совместной работы, и передавай одно и то же имя `agent` в каждом вызове.');
+    if (s.m.status !== "active") return fail("SEAT_AWAY", 'the owner marked your seat away. Call collab action "join" to come back.', 'владелец отметил твоё место как отошедшее. Вызови collab action "join", чтобы вернуться.');
+    s.m.lastSeenAt = nowIso(); s.m.idlePulses = 0; s.m.idleSince = null; s.m.state = "working";
+    return { ok: true, t: s.t, m: s.m };
+  }
+  const pausedFail = () => fail("PAUSED", "the owner paused the table: do nothing but collab wait.", "владелец поставил стол на паузу: ничего не делай, только collab wait.");
+
+  function join({ seat, agentName, brief, model, expected, table, newTable, title, mode }) {
+    const mine = seatOf(seat);
+    const wanted = table ? findTable(table) : null;
+    if (table && !isOpen(wanted)) return fail("TABLE_NOT_FOUND", `there is no open table «${table}». Check the code with the user; do not create a table instead.`, `открытого стола «${table}» нет. Уточни код у пользователя; не создавай вместо него новый стол.`);
+    if (mine && !newTable && (!wanted || wanted.id === mine.t.id)) {
+      const { t, m } = mine;
+      m.status = "active"; m.lastSeenAt = nowIso(); m.idlePulses = 0; m.state = "working";
+      if (model && !m.model) m.model = clip(model, 80);
+      save(t); wake(t);
+      return { ok: true, rejoined: true, t, m };
+    }
+    if (mine) return fail("ALREADY_AT_TABLE", `you already sit at table #${mine.t.code}. Leave it first (collab action "leave") if the user really wants you elsewhere.`, `ты уже за столом #${mine.t.code}. Сначала выйди из него (collab action "leave"), если пользователь правда хочет другой стол.`);
+    const text = clip(brief, 8000);
+    if (!text) return fail("BRIEF_REQUIRED", "pass brief: the task the user gave you in this chat, word for word, including any role the user gave you. Every member does this first, so the table sees whether all of you got the same task.", "передай brief: задачу, которую пользователь дал тебе в этом чате, дословно, вместе с ролью, если он её назначил. Это первый шаг каждого участника: так стол видит, одна ли у всех задача.");
+    let t = wanted;
+    if (!t && !newTable) {
+      const open = [...tables.values()].filter(isOpen);
+      const fresh = open.filter((x) => Date.now() - Date.parse(x.reopenedAt || x.createdAt) <= mergeWindowMs);
+      if (fresh.length === 1) t = fresh[0];
+      else if (open.length) return { ok: false, code: "CHOOSE_TABLE", candidates: open };
+    }
+    if (!t) t = createTable({ title: title || text.split(/\r?\n/)[0], mode, createdBy: seat });
+    let m = t.members[seat];
+    // At a reopened table a new chat with a retired member's agent name sits down in that member's seat.
+    const heir = m && m.retired ? m : !m ? retiredSeatFor(t, agentName) : null;
+    if (heir) m = inheritSeat(t, heir, seat, agentName, model);
+    if (m) {
+      m.status = "active"; m.brief = text; m.lastSeenAt = nowIso(); m.idlePulses = 0; m.state = "working";
+    } else {
+      m = {
+        key: seat, handle: uniqueHandle(t, agentName), name: clip(agentName, 64) || "agent", model: clip(model, 80), brief: text,
+        joinedAt: nowIso(), lastSeenAt: nowIso(), lastSeenSeq: 0, status: "active", state: "working", ready: null,
+        checkpoint: "", checkpointAt: null, idlePulses: 0, stats: { calls: 0, toolCalls: 0, posts: 0, chars: 0, estTokens: 0 }, lastCallAt: nowIso(),
+      };
+      t.members[seat] = m;
+    }
+    if (Number(expected) >= 2) t.expected = Math.min(8, Math.max(t.expected || 0, Math.floor(Number(expected))));
+    const late = t.phase !== "gather";
+    addPost(t, { from: m.handle, type: "brief", text });
+    m.stats.posts += 1;
+    advance(t);
+    m.lastSeenSeq = t.seq; // what happened up to now is in this answer
+    save(t); wake(t);
+    onAudit?.({ event: "collab.join", table: t.id, member: m.handle, late, ok: true });
+    return { ok: true, t, m, late, inherited: !!heir };
+  }
+  // The retired seat of a reopened table that a joining chat inherits by its agent name.
+  function retiredSeatFor(t, agentName) {
+    const h = normSwarmRole(agentName);
+    return h ? Object.values(t.members).find((x) => x.retired && x.handle === h) || null : null;
+  }
+  // The new chat keeps the seat's handle, its parts and its restore point; its usage is counted afresh (the earlier
+  // chat's stays in prevStats).
+  function inheritSeat(t, old, seat, agentName, model) {
+    delete t.members[old.key];
+    const m = {
+      ...old, key: seat, name: clip(agentName, 64) || old.name, model: clip(model, 80), joinedAt: nowIso(), lastSeenAt: nowIso(),
+      lastSeenSeq: 0, status: "active", state: "working", ready: null, idlePulses: 0, idleSince: null, quietCalls: 0, inboxSeq: 0,
+      seenDecisions: 0, seenNotesAt: "", prevStats: old.stats, stats: { calls: 0, toolCalls: 0, posts: 0, chars: 0, estTokens: 0 },
+      lastCallAt: nowIso(), takenFrom: old.key, takenAt: nowIso(),
+    };
+    delete m.retired; delete m.retiredAt; delete m.pulse;
+    t.members[seat] = m;
+    sys(t, tr(`The seat @${m.handle} of the earlier round is taken by a new chat (${m.name}).`, `Место @${m.handle} из прошлого раунда занял новый чат (${m.name}).`), "info");
+    onAudit?.({ event: "collab.inherit", table: t.id, member: m.handle, ok: true });
+    return m;
+  }
+  function takeover({ seat, agentName, member, table }) {
+    if (seatOf(seat)) return fail("ALREADY_AT_TABLE", "this chat already sits at a table.", "этот чат уже сидит за столом.");
+    const h = normSwarmRole(member);
+    const ref = table ? findTable(table) : null;
+    const found = [...tables.values()].filter((t) => isOpen(t) && (!table || t === ref))
+      .map((t) => ({ t, m: byHandle(t, h) })).filter((x) => x.m && (x.m.status === "away" || x.m.status === "left"));
+    if (!found.length) return fail("SEAT_NOT_FREE", `@${h} cannot be taken over: only a seat that was left or that the owner marked away can be.`, `место @${h} занять нельзя: занять можно только место, которое покинули или которое владелец отметил как отошедшее.`);
+    if (found.length > 1) return fail("WHICH_TABLE", "several tables have such a seat: pass table.", "такое место есть за несколькими столами: передай table.");
+    const { t, m: old } = found[0];
+    delete t.members[old.key];
+    const m = { ...old, key: seat, name: clip(agentName, 64) || old.name, status: "active", state: "working", lastSeenAt: nowIso(), idlePulses: 0, takenFrom: old.key, takenAt: nowIso() };
+    delete m.retired; delete m.retiredAt;
+    t.members[seat] = m;
+    sys(t, tr(`The seat @${m.handle} is taken over by another chat (${m.name}).`, `Место @${m.handle} занял другой чат (${m.name}).`), "info");
+    advance(t); save(t); wake(t);
+    onAudit?.({ event: "collab.takeover", table: t.id, member: m.handle, ok: true });
+    return { ok: true, t, m, tookOver: true };
+  }
+  function leave({ seat, text }) {
+    const s = seatOf(seat);
+    if (!s) return ctxOf(seat);
+    const { t, m } = s;
+    m.status = "left"; m.ready = null; m.state = "done";
+    for (const tk of t.tasks) if (tk.owner === m.handle && tk.status === "claimed") { tk.status = "open"; tk.owner = null; releaseTaskLeases(t, tk.id); }
+    addPost(t, { from: m.handle, type: "info", text: tr("left the table", "вышел из-за стола") + (clip(text, 500) ? ": " + clip(text, 500) : "") });
+    onAudit?.({ event: "collab.leave", table: t.id, member: m.handle, ok: true });
+    if (!active(t).length) { closeTable(t, "everyone_left"); return { ok: true, t, m }; }
+    return commit(t, m);
+  }
+
+  // ---- what members do
+  function idea({ seat, text }) {
+    const c = ctxOf(seat); if (!c.ok) return c; const { t, m } = c;
+    if (t.paused) return pausedFail();
+    if (!phasesOf(t).includes("ideas")) return fail("NO_IDEAS_PHASE", 'this table has no ideas phase: offer an option with collab({ action: "post", type: "proposal", text }).', 'у этого стола нет фазы идей: предложи вариант через collab({ action: "post", type: "proposal", text }).');
+    if (t.phase === "gather") return fail("NOT_YET", "ideas open when the gathering ends: call collab wait.", "идеи откроются после сбора: вызови collab wait.");
+    if (!["ideas", "discuss", "decide"].includes(t.phase)) return fail("TOO_LATE", "the table has decided already; join the current phase instead.", "стол уже принял решение; участвуй в текущей фазе.");
+    const lead = leadOf(t);
+    if (t.ideasMode === "lead" && !t.revealed && (!lead || lead.handle !== m.handle)) return fail("LEAD_WRITES", `@${lead ? lead.handle : "?"} writes the draft; wait for it and take it apart in the discussion.`, `черновик пишет @${lead ? lead.handle : "?"}; дождись его и разбери в обсуждении.`);
+    const max = COLLAB_IDEA_MAX[t.ideasMode] || COLLAB_IDEA_MAX.brief;
+    const body = clip(text, max);
+    if (!body) return fail("EMPTY", "text is empty.", "пустой text.");
+    if (t.revealed) {
+      // A late idea: visible at once and an option for the vote.
+      const p = addPost(t, { from: m.handle, type: "idea", text: body });
+      addOption(t, "I", m.handle, body, p.seq);
+      t.ideas[m.handle] = { text: body, at: nowIso(), late: true, seq: p.seq };
+    } else {
+      t.ideas[m.handle] = { text: body, at: nowIso(), late: false };
+    }
+    m.stats.posts += 1;
+    const r = commit(t, m);
+    return { ...r, hidden: !t.ideas[m.handle].late, cut: String(text || "").trim().length > max };
+  }
+  function post({ seat, type, text, to, replyTo, ready: alsoReady }) {
+    const c = ctxOf(seat); if (!c.ok) return c; const { t, m } = c;
+    if (t.paused) return pausedFail();
+    if (!COLLAB_POST_TYPES.includes(type)) return fail("BAD_TYPE", "type is one of: " + COLLAB_POST_TYPES.join(", ") + ".", "type — одно из: " + COLLAB_POST_TYPES.join(", ") + ".");
+    const body = clip(text, COLLAB_POST_MAX);
+    if (!body) return fail("EMPTY", "text is empty.", "пустой text.");
+    let target = to ? normSwarmRole(to) : null;
+    if (target === "all") target = null;
+    if (target && target !== "owner" && !byHandle(t, target)) return fail("UNKNOWN_MEMBER", `there is no @${target}. Members: ` + Object.values(t.members).map((x) => "@" + x.handle).join(", "), `нет участника @${target}. Участники: ` + Object.values(t.members).map((x) => "@" + x.handle).join(", "));
+    if (t.phase === "ideas" && !t.revealed && !["question", "info", "blocker"].includes(type)) return fail("IDEAS_ARE_BLIND", 'ideas are written blind right now: send yours with collab action "idea". Only questions are open in this phase.', 'сейчас идеи пишутся вслепую: отправь свою через collab action "idea". В этой фазе открыты только вопросы.');
+    const p = addPost(t, { from: m.handle, type, text: body, to: target, replyTo });
+    m.stats.posts += 1;
+    if (type === "proposal" && ["ideas", "discuss", "decide"].includes(t.phase)) addOption(t, "P", m.handle, body, p.seq);
+    if (type === "summary") {
+      t.summarySeq = p.seq; t.summary = body;
+      for (const x of Object.values(t.members)) x.ready = x === m && t.phase === "wrapup" ? "wrapup" : (x.ready === "wrapup" ? null : x.ready);
+    }
+    // ready: true — «I said everything»: the post also counts as ready in this phase, with no separate call.
+    if (alsoReady && (["discuss", "plan"].includes(t.phase) || (t.phase === "wrapup" && t.summarySeq) || (t.phase === "split" && t.tasks.some((x) => x.owner === m.handle && x.status === "claimed")))) m.ready = t.phase;
+    return { ...commit(t, m), post: p };
+  }
+  function vote({ seat, choice }) {
+    const c = ctxOf(seat); if (!c.ok) return c; const { t, m } = c;
+    if (t.paused) return pausedFail();
+    if (t.phase !== "decide") return fail("NOT_VOTING", `votes are taken in the Decision phase; now it is ${collabPhaseName(t.phase)}.`, `голосуют в фазе «Решение»; сейчас «${collabPhaseName(t.phase)}».`);
+    const ids = [...new Set((Array.isArray(choice) ? choice : [choice]).map((x) => String(x || "").trim().toUpperCase()).filter(Boolean))];
+    const valid = ids.filter((id) => t.options.some((o) => o.id === id));
+    if (!valid.length) return fail("BAD_CHOICE", "choice ranks option ids, best first: " + t.options.map((o) => o.id).join(", ") + ".", "choice — id вариантов по порядку, лучший первым: " + t.options.map((o) => o.id).join(", ") + ".");
+    t.votes[m.handle] = valid;
+    m.stats.posts += 1;
+    return commit(t, m);
+  }
+  function ready({ seat }) {
+    const c = ctxOf(seat); if (!c.ok) return c; const { t, m } = c;
+    if (t.paused) return pausedFail();
+    if (t.phase === "ideas") return fail("WRITE_IDEA", 'write your idea first (collab action "idea").', 'сначала напиши свою идею (collab action "idea").');
+    if (t.phase === "decide") return fail("VOTE_INSTEAD", 'in the Decision phase you vote (collab action "vote").', 'в фазе «Решение» голосуют (collab action "vote").');
+    if (t.phase === "work") return fail("WORK_ENDS_BY_TASKS", "the Work phase ends when every subtask is done.", "фаза «Работа» заканчивается, когда готовы все подзадачи.");
+    if (t.phase === "split" && !t.tasks.some((x) => x.owner === m.handle && x.status === "claimed")) return fail("TAKE_A_PART", 'take a part of your own first: collab({ action: "task", op: "add", title, detail, files, claim: true }) or op "claim" for a free one. Nothing left? Add one that is missing, e.g. putting the parts together and checking them.', 'сначала возьми свою часть: collab({ action: "task", op: "add", title, detail, files, claim: true }) или op "claim" для свободной. Ничего не осталось? Добавь недостающую, например сборку частей и проверку.');
+    if (t.phase === "wrapup" && !t.summarySeq) return fail("NO_SUMMARY", 'there is no summary yet: write it (post type "summary") or wait for it.', 'итога ещё нет: напиши его (post type "summary") или дождись.');
+    m.ready = t.phase;
+    return commit(t, m);
+  }
+  // Takes subtask tk for member m: null when it worked, a refusal otherwise. In split work a part may be taken already
+  // in the Split phase, a member may hold several parts, and dependencies only say what to agree on.
+  function tryClaim(t, m, tk, early = false) {
+    if (t.phase !== "work" && !(isSplit(t) && t.phase === "split")) return fail("NOT_WORK_YET", "subtasks are taken in the Work phase.", "подзадачи берут в фазе «Работа».");
+    if (tk.status !== "open") return fail("TASK_TAKEN", `${tk.id} is ${collabTaskStatus(tk.status)}${tk.owner ? " (@" + tk.owner + ")" : ""}.`, `${tk.id}: ${collabTaskStatus(tk.status)}${tk.owner ? " (@" + tk.owner + ")" : ""}.`);
+    if (!isSplit(t)) {
+      const blocking = tk.deps.filter((d) => (t.tasks.find((x) => x.id === d) || {}).status !== "done");
+      if (blocking.length && !early) return fail("TASK_BLOCKED", `${tk.id} waits for ${blocking.join(", ")}. You may take it early and work on it now: collab({ action: "task", op: "claim", id: "${tk.id}", early: true }) — it is handed in once ${blocking.join(", ")} is done.`, `${tk.id} ждёт ${blocking.join(", ")}. Её можно взять заранее и работать уже сейчас: collab({ action: "task", op: "claim", id: "${tk.id}", early: true }) — сдать её можно, когда будет готова ${blocking.join(", ")}.`);
+      const busy = t.tasks.find((x) => x.owner === m.handle && x.status === "claimed");
+      if (busy) return fail("ONE_AT_A_TIME", `finish or release ${busy.id} first.`, `сначала сдай или отпусти ${busy.id}.`);
+    }
+    const conflict = leaseConflict(t, tk.files, m.handle);
+    if (conflict) return fail("FILES_TAKEN", `${conflict.path} is held by ` + (conflict.sameTable ? `@${conflict.owner} (${conflict.task})` : "another task on this PC") + ".", `${conflict.path} занят ` + (conflict.sameTable ? `@${conflict.owner} (${conflict.task})` : "другой задачей на этом ПК") + ".");
+    tk.status = "claimed"; tk.owner = m.handle; tk.updatedAt = nowIso();
+    tk.early = !isSplit(t) && tk.deps.some((d) => (t.tasks.find((x) => x.id === d) || {}).status !== "done");
+    for (const raw of tk.files) { const l = leaseOf(raw); t.leases[l.canonPath] = { ...l, owner: m.handle, task: tk.id, at: nowIso() }; }
+    addPost(t, { from: m.handle, type: "task", task: tk.id, text: tr(`took ${tk.id}${tk.early ? " early (waits for " + tk.deps.join(", ") + ")" : ""}: ${tk.title}`, `взял ${tk.id}${tk.early ? " заранее (ждёт " + tk.deps.join(", ") + ")" : ""}: ${tk.title}`) });
+    return null;
+  }
+  function taskOp({ seat, op, id, title, detail, files, deps, text, verdict, claim, tasks, early, to }) {
+    const c = ctxOf(seat); if (!c.ok) return c; const { t, m } = c;
+    if (t.paused) return pausedFail();
+    const tid = String(id || "").trim().toUpperCase();
+    const tk = tid ? t.tasks.find((x) => x.id === tid) : null;
+    const need = () => fail("NO_TASK", `there is no subtask «${tid}».`, `подзадачи «${tid}» нет.`);
+    const mineOnly = () => fail("NOT_YOURS", `${tk.id} belongs to @${tk.owner || "nobody"}.`, `${tk.id} у @${tk.owner || "никого"}.`);
+    const stamp = () => { tk.updatedAt = nowIso(); };
+    switch (op) {
+      case "add": {
+        if (!["plan", "split", "work"].includes(t.phase)) return isSplit(t)
+          ? fail("NOT_PLANNING", "parts are added in the Split and Work phases.", "части добавляют в фазах «Распределение» и «Работа».")
+          : fail("NOT_PLANNING", "subtasks are added in the Plan and Work phases.", "подзадачи добавляют в фазах «План» и «Работа».");
+        // One subtask, or a whole plan in one call (tasks: [...]); deps may name an earlier item of the list as "#1", "#2"…
+        // The whole list is checked before anything is added: a plan with one bad item is not added at all, and a
+        // dependency that does not exist is refused instead of being dropped.
+        const batch = Array.isArray(tasks) && tasks.length > 0;
+        if (batch && tasks.length > 20) return fail("TOO_MANY", `at most 20 subtasks in one call, got ${tasks.length}; nothing was added.`, `не больше 20 подзадач за вызов, передано ${tasks.length}; ничего не добавлено.`);
+        const specs = batch ? tasks : [{ title, detail, files, deps, claim }];
+        const planned = [];
+        for (let i = 0; i < specs.length; i++) {
+          const sp = specs[i] || {};
+          const ttl = clip(sp.title, 160);
+          if (!ttl) return fail("EMPTY", batch ? `item ${i + 1} of tasks has no title; nothing was added.` : "title is empty.", batch ? `у подзадачи ${i + 1} в tasks нет title; ничего не добавлено.` : "пустой title.");
+          const refs = [];
+          for (const d of sp.deps || []) {
+            const s = String(d || "").trim().toUpperCase();
+            const k = /^#(\d+)$/.exec(s);
+            if (k) {
+              const n = Number(k[1]);
+              if (!batch || n < 1 || n > i) return fail("BAD_DEPS", `${batch ? "item " + (i + 1) + ": " : ""}«${d}» must name an earlier item of tasks${batch && i ? " (#1…#" + i + ")" : ""}; nothing was added.`, `${batch ? "подзадача " + (i + 1) + ": " : ""}«${d}» должна ссылаться на более раннюю подзадачу списка${batch && i ? " (#1…#" + i + ")" : ""}; ничего не добавлено.`);
+              refs.push({ index: n - 1 });
+            } else if (t.tasks.some((x) => x.id === s)) refs.push({ id: s });
+            else return fail("BAD_DEPS", `${batch ? "item " + (i + 1) + ": " : ""}there is no subtask «${d}»; nothing was added.`, `${batch ? "подзадача " + (i + 1) + ": " : ""}подзадачи «${d}» нет; ничего не добавлено.`);
+          }
+          planned.push({ sp, ttl, refs });
+        }
+        const made = [];
+        for (const { sp, ttl, refs } of planned) {
+          const depIds = [...new Set(refs.map((r) => (r.id ? r.id : made[r.index].task.id)))];
+          const fl = ((sp && sp.files) || []).map((f) => clip(f, 400)).filter(Boolean).slice(0, 30);
+          const task = {
+            id: "T" + (++t.taskSeq), title: ttl, detail: clip(sp && sp.detail, 4000), files: fl, deps: depIds,
+            status: "open", owner: null, reviewer: null, createdBy: m.handle, progress: "", result: "",
+            createdAt: nowIso(), updatedAt: nowIso(),
+          };
+          t.tasks.push(task);
+          made.push({ task, claim: !!(sp && sp.claim) });
+          addPost(t, { from: m.handle, type: "task", task: task.id, text: tr(`added ${task.id}: ${ttl}`, `добавил ${task.id}: ${ttl}`) + (fl.length ? " · " + fl.join(", ") : "") + (depIds.length ? " · " + tr("after ", "после ") + depIds.join(", ") : "") });
+        }
+        if (!made.length) return fail("EMPTY", "every item of tasks needs a title.", "у каждой подзадачи в tasks нужен title.");
+        if (t.phase === "plan" || t.phase === "split") for (const x of Object.values(t.members)) if (x !== m && x.ready === t.phase) x.ready = null; // the plan changed: everyone looks again, once per call
+        let claimFail = null;
+        for (const x of made) if (x.claim) { const f = tryClaim(t, m, x.task); if (f && !claimFail) claimFail = f; }
+        return { ...commit(t, m), task: made[made.length - 1].task, tasks: made.map((x) => x.task), claimFail };
+      }
+      case "claim": {
+        if (t.phase !== "work" && !(isSplit(t) && t.phase === "split")) return fail("NOT_WORK_YET", "subtasks are taken in the Work phase.", "подзадачи берут в фазе «Работа».");
+        if (!tk) return need();
+        const refused = tryClaim(t, m, tk, !!early);
+        if (refused) return refused;
+        return { ...commit(t, m), task: tk };
+      }
+      case "update": {
+        if (!tk) return need();
+        if (tk.owner !== m.handle) return mineOnly();
+        tk.progress = clip(text, 4000); stamp();
+        m.checkpoint = `${tk.id}: ${tk.progress}`; m.checkpointAt = nowIso();
+        addPost(t, { from: m.handle, type: "progress", task: tk.id, text: tk.progress });
+        return { ...commit(t, m), task: tk };
+      }
+      case "submit": {
+        if (!tk) return need();
+        if (tk.owner !== m.handle || tk.status !== "claimed") return mineOnly();
+        if (!isSplit(t)) {
+          const waits = tk.deps.filter((d) => (t.tasks.find((x) => x.id === d) || {}).status !== "done");
+          if (waits.length) return fail("TASK_BLOCKED", `${tk.id} was taken early: it is handed in once ${waits.join(", ")} is done. Keep working and record progress with op "update".`, `${tk.id} взята заранее: сдать её можно, когда будет готова ${waits.join(", ")}. Продолжай работать, прогресс — через op "update".`);
+          tk.early = false;
+        }
+        const res = clip(text, 6000);
+        if (!res) return fail("EMPTY", "text says what was done and where.", "в text напиши, что сделано и где.");
+        tk.result = res; stamp();
+        if (isSplit(t)) {
+          // Split work: a part is its author's own, nobody has to accept it.
+          tk.status = "done"; releaseTaskLeases(t, tk.id);
+          addPost(t, { from: m.handle, type: "result", task: tk.id, text: `${tk.id} «${tk.title}» ${tr("is done", "готова")}: ${res}` });
+        } else {
+          tk.status = "review";
+          addPost(t, { from: m.handle, type: "submit", task: tk.id, text: `${tk.id} «${tk.title}»: ${res}` });
+        }
+        return { ...commit(t, m), task: tk };
+      }
+      case "review": {
+        if (!tk) return need();
+        if (tk.status !== "review") return fail("NOT_IN_REVIEW", `${tk.id} is ${collabTaskStatus(tk.status)}.`, `${tk.id}: ${collabTaskStatus(tk.status)}.`);
+        if (tk.owner === m.handle) return fail("OWN_TASK", "another member reviews your subtask.", "твою подзадачу проверяет другой участник.");
+        if (verdict !== "approve" && verdict !== "changes") return fail("BAD_VERDICT", 'verdict is "approve" or "changes".', 'verdict — "approve" или "changes".');
+        const note = clip(text, 3000);
+        if (verdict === "changes" && !note) return fail("EMPTY", "say what to change in text.", "в text напиши, что исправить.");
+        tk.reviewer = m.handle; stamp();
+        if (verdict === "approve") { tk.status = "done"; releaseTaskLeases(t, tk.id); }
+        else tk.status = "claimed";
+        addPost(t, { from: m.handle, type: "review", task: tk.id, to: tk.owner, text: (verdict === "approve" ? tr(`accepted ${tk.id}`, `принял ${tk.id}`) : tr(`${tk.id} needs changes`, `${tk.id} на доработку`)) + (note ? ": " + note : "") });
+        return { ...commit(t, m), task: tk };
+      }
+      case "release": {
+        if (!tk) return need();
+        if (tk.owner !== m.handle || tk.status !== "claimed") return mineOnly();
+        tk.status = "open"; tk.owner = null; stamp(); releaseTaskLeases(t, tk.id);
+        addPost(t, { from: m.handle, type: "task", task: tk.id, text: tr(`released ${tk.id}`, `отпустил ${tk.id}`) + (clip(text, 500) ? ": " + clip(text, 500) : "") });
+        return { ...commit(t, m), task: tk };
+      }
+      case "drop": {
+        if (!tk) return need();
+        if (tk.status !== "open") return fail("TASK_TAKEN", `${tk.id} is ${collabTaskStatus(tk.status)}.`, `${tk.id}: ${collabTaskStatus(tk.status)}.`);
+        tk.status = "dropped"; stamp();
+        addPost(t, { from: m.handle, type: "task", task: tk.id, text: tr(`dropped ${tk.id}`, `снял ${tk.id}`) + (clip(text, 500) ? ": " + clip(text, 500) : "") });
+        return { ...commit(t, m), task: tk };
+      }
+      case "handoff": {
+        // Passing a subtask on as one operation: owner, held files and progress move together. The holder passes it
+        // to `to`; anyone may take over a subtask whose holder is away, left or quiet.
+        if (!tk) return need();
+        if (tk.status !== "claimed" && tk.status !== "review") return fail("NOT_TAKEN", `${tk.id} is ${collabTaskStatus(tk.status)}: take it with op "claim".`, `${tk.id}: ${collabTaskStatus(tk.status)} — возьми её через op "claim".`);
+        const holder = byHandle(t, tk.owner);
+        const wanted = to ? byHandle(t, normSwarmRole(to)) : null;
+        let target;
+        if (tk.owner === m.handle) {
+          target = wanted;
+          if (!target || target === m || target.status !== "active") return fail("HANDOFF_TO", `pass to: the active member who takes ${tk.id}. Members: ` + active(t).filter((x) => x !== m).map((x) => "@" + x.handle).join(", "), `укажи to: активного участника, который возьмёт ${tk.id}. Участники: ` + active(t).filter((x) => x !== m).map((x) => "@" + x.handle).join(", "));
+        } else {
+          if (holder && holder.status === "active" && !isQuiet(holder)) return fail("NOT_YOURS", `${tk.id} belongs to @${tk.owner}, who is at work. Ask them: collab({ action: "post", type: "question", to: "${tk.owner}", text }) — they can pass it with op "handoff".`, `${tk.id} у @${tk.owner}, и он на связи. Спроси его: collab({ action: "post", type: "question", to: "${tk.owner}", text }) — он может передать её через op "handoff".`);
+          target = wanted || m;
+          if (target.status !== "active") return fail("HANDOFF_TO", `@${target.handle} is not at the table.`, `@${target.handle} сейчас не за столом.`);
+        }
+        if (!isSplit(t)) {
+          const busy = t.tasks.find((x) => x !== tk && x.owner === target.handle && x.status === "claimed");
+          if (busy) return fail("ONE_AT_A_TIME", `@${target.handle} already works on ${busy.id}.`, `@${target.handle} уже работает над ${busy.id}.`);
+        }
+        const from = tk.owner;
+        if (!tk.progress && holder && String(holder.checkpoint || "").startsWith(tk.id + ":")) tk.progress = String(holder.checkpoint).slice(tk.id.length + 1).trim();
+        tk.owner = target.handle; tk.handoffFrom = from; stamp();
+        for (const l of Object.values(t.leases)) if (l.task === tk.id) l.owner = target.handle;
+        target.checkpoint = `${tk.id}: ${tk.progress || ""}`.trim(); target.checkpointAt = nowIso();
+        addPost(t, { from: m.handle, type: "task", task: tk.id, to: target === m ? null : target.handle, text: tr(`${tk.id} passed from @${from} to @${target.handle}`, `${tk.id} передана от @${from} к @${target.handle}`) + (clip(text, 500) ? ": " + clip(text, 500) : "") + (tk.progress ? "\n" + tr("Progress so far: ", "Сделано: ") + clip(tk.progress, 1500) : "") });
+        onAudit?.({ event: "collab.handoff", table: t.id, task: tk.id, from, to: target.handle, ok: true });
+        return { ...commit(t, m), task: tk };
+      }
+      case "comment": {
+        // A note on a subtask, also someone else's: it goes to the holder and never touches anybody's restore point.
+        if (!tk) return need();
+        const body = clip(text, 1500);
+        if (!body) return fail("EMPTY", "text is empty.", "пустой text.");
+        tk.notes = Array.isArray(tk.notes) ? tk.notes : [];
+        tk.notes.push({ by: m.handle, text: body, at: nowIso() });
+        if (tk.notes.length > 30) tk.notes.splice(0, tk.notes.length - 30);
+        addPost(t, { from: m.handle, type: "info", task: tk.id, to: tk.owner && tk.owner !== m.handle ? tk.owner : null, text: `${tk.id}: ${body}` });
+        return { ...commit(t, m), task: tk };
+      }
+      default:
+        return fail("BAD_OP", "op is add, claim, update, submit, review, release, drop, handoff or comment.", "op — add, claim, update, submit, review, release, drop, handoff или comment.");
+    }
+  }
+  function note({ seat, key, text }) {
+    const c = ctxOf(seat); if (!c.ok) return c; const { t, m } = c;
+    const k = clip(key, 60).toLowerCase();
+    if (!k) return fail("EMPTY", "key is empty.", "пустой key.");
+    const body = clip(text, 1500);
+    if (!body) delete t.notes[k];
+    else {
+      if (!t.notes[k] && Object.keys(t.notes).length >= 40) return fail("NOTES_FULL", "40 notes is the limit: update or delete one.", "лимит 40 заметок: обнови или удали одну.");
+      t.notes[k] = { text: body, by: m.handle, at: nowIso() };
+    }
+    save(t);
+    return { ok: true, t, m };
+  }
+  function checkpoint({ seat, text }) {
+    const c = ctxOf(seat); if (!c.ok) return c; const { t, m } = c;
+    m.checkpoint = clip(text, 4000); m.checkpointAt = nowIso();
+    save(t);
+    return { ok: true, t, m };
+  }
+  function read({ seat, since, full, post: postNo }) {
+    const c = ctxOf(seat); if (!c.ok) return c; const { t, m } = c;
+    if (postNo !== undefined && postNo !== null) {
+      // One post in full, by its number; nothing is marked as read.
+      const p = t.posts.find((x) => x.seq === Number(postNo));
+      if (!p) return fail("NO_POST", `there is no post #${postNo} (the last one is #${t.seq}).`, `поста #${postNo} нет (последний — #${t.seq}).`);
+      return { ok: true, t, m, posts: [p], one: true };
+    }
+    const from = since !== undefined && since !== null ? Number(since) || 0 : m.lastSeenSeq || 0;
+    const posts = t.posts.filter((p) => p.seq > from && (full || p.from !== m.handle) && (full || p.type !== "progress" || p.task && t.tasks.some((x) => x.id === p.task && x.owner === m.handle)));
+    m.lastSeenSeq = t.seq;
+    save(t);
+    return { ok: true, t, m, posts };
+  }
+
+  // An attachment of the owner's task for a member of the table: only what the owner attached, by its id.
+  function attachmentOf({ seat, id }) {
+    const c = ctxOf(seat); if (!c.ok) return c; const { t, m } = c;
+    const key = String(id || "").trim().toUpperCase();
+    const a = knownAttachments(t).get(key);
+    const list = (t.attachments || []).map((x) => x.id).join(", ") || "—";
+    if (!a) return fail("NO_ATTACHMENT", `there is no attachment ${key || "?"}. Attachments of the task: ${list}.`, `вложения ${key || "?"} нет. Вложения задачи: ${list}.`);
+    if (a.kind === "path") return { ok: true, t, m, a, file: null };
+    const file = attachFile(t, a.id);
+    let st = null;
+    try { st = fs.lstatSync(file); } catch {}
+    if (!st || !st.isFile() || st.isSymbolicLink() || !insideReal(path.join(filesDir, t.id), file) || !insideReal(filesDir, file)) return fail("ATTACHMENT_GONE", `the file of ${a.id} is gone.`, `файла ${a.id} больше нет.`);
+    return { ok: true, t, m, a, file };
+  }
+
+  // ---- waking: what in the feed concerns this member
+  function mentions(text, h) {
+    const s = String(text || "").toLowerCase(), needle = "@" + h;
+    for (let i = s.indexOf(needle); i >= 0; i = s.indexOf(needle, i + 1)) {
+      const next = s[i + needle.length];
+      if (!next || !/[a-z0-9а-яё_-]/i.test(next)) return true;
+    }
+    return false;
+  }
+  function relevant(t, m, p) {
+    if (p.from === m.handle) return false;
+    if (p.from === "system" || p.from === "owner") return !p.to || p.to === m.handle;
+    if (p.to === m.handle || mentions(p.text, m.handle)) return true;
+    if (p.replyTo) { const orig = t.posts.find((x) => x.seq === p.replyTo); if (orig && orig.from === m.handle) return true; }
+    if (p.type === "progress") return false;
+    if (["gather", "ideas", "discuss", "decide", "split", "wrapup"].includes(t.phase)) return true;
+    if (["question", "blocker", "summary", "submit", "proposal", "idea", "result"].includes(p.type)) return !p.to;
+    if (p.task) { const tk = t.tasks.find((x) => x.id === p.task); if (tk && tk.owner === m.handle) return true; }
+    return t.phase === "plan" && !p.to;
+  }
+  async function wait({ seat, timeoutMs, signal, onProgress }) {
+    const s = seatOf(seat);
+    if (!s) {
+      const closed = [...tables.values()].filter((t) => !isOpen(t) && t.members[seat]).sort((a, b) => String(b.closedAt).localeCompare(String(a.closedAt)))[0];
+      if (closed) {
+        const m = closed.members[seat];
+        const events = closed.posts.filter((p) => p.seq > (m.lastSeenSeq || 0) && relevant(closed, m, p));
+        m.lastSeenSeq = closed.seq;
+        save(closed);
+        return { ok: true, outcome: "closed", t: closed, m, events };
+      }
+      return ctxOf(seat);
+    }
+    const { t, m } = s;
+    if (m.status !== "active") return ctxOf(seat);
+    // A wait of this seat that is still held was given up by the client (it timed out and called again): this client
+    // does not get answers that long.
+    for (const old of [...waiters]) if (old.seat === seat) old.abandon();
+    const pl = m.pulse && typeof m.pulse === "object" ? m.pulse : (m.pulse = { ms: pulseMs, okMs: pulseMs, capMs: 0, endAt: 0, dur: 0, how: "" });
+    if (!timeoutMs && pl.how === "keepalive" && Date.now() - pl.endAt < 120000 && pl.dur >= pl.ms - 100) {
+      // The last empty pulse reached the client and it came straight back: hold the next one longer, up to the cap.
+      pl.okMs = Math.max(pl.okMs || pulseMs, pl.dur);
+      let grow = Math.min(pulseMaxMs, pl.dur * 2);
+      if (pl.capMs && grow >= pl.capMs) grow = Math.max(pl.okMs, Math.floor(pl.capMs * 0.75));
+      pl.ms = Math.max(pulseMs, Math.min(pulseMaxMs, grow));
+    }
+    const base = Math.min(pulseMaxMs, Math.max(pulseMs, Number(pl.ms) || pulseMs));
+    const pulse = timeoutMs ? Math.min(base, Math.max(200, Number(timeoutMs))) : base;
+    const startedAt = Date.now();
+    const pending = () => t.posts.filter((p) => p.seq > (m.lastSeenSeq || 0) && relevant(t, m, p));
+    let events = pending(), lost = false;
+    if (!events.length && isOpen(t)) {
+      if (m.state !== "waiting") { m.state = "waiting"; save(t); }
+      events = await new Promise((resolve) => {
+        let done = false, timer = null, tick = null;
+        const finish = (e) => {
+          if (done) return;
+          done = true; clearTimeout(timer); if (tick) clearInterval(tick); waiters.delete(w);
+          try { if (signal && signal.removeEventListener) signal.removeEventListener("abort", giveUp); } catch {}
+          resolve(e);
+        };
+        const giveUp = () => { lost = true; finish([]); };
+        const w = { tableId: t.id, seat, check: () => { const e = pending(); if (e.length || !isOpen(t)) finish(e); }, abandon: giveUp };
+        timer = setTimeout(() => finish([]), pulse);
+        if (onProgress) { tick = setInterval(() => { try { onProgress(Date.now() - startedAt); } catch {} }, COLLAB_PROGRESS_MS); if (tick.unref) tick.unref(); }
+        waiters.add(w);
+        if (signal) { if (signal.aborted) giveUp(); else if (signal.addEventListener) signal.addEventListener("abort", giveUp, { once: true }); }
+      });
+    }
+    m.lastSeenAt = nowIso();
+    pl.endAt = Date.now(); pl.dur = pl.endAt - startedAt;
+    if (lost) {
+      // Nobody got this answer: the next wait is no longer than this client is known to hold, and the events stay unread.
+      pl.how = "lost"; pl.capMs = pl.capMs ? Math.min(pl.capMs, pulse) : pulse; pl.ms = Math.max(pulseMs, Math.min(pl.okMs || pulseMs, pl.capMs - 1));
+      saveSoon(t);
+      return { ok: true, outcome: "keepalive", t, m, events: [], lost: true };
+    }
+    if (events.length || !isOpen(t)) {
+      pl.how = "events";
+      m.idlePulses = 0; m.idleSince = null; m.state = "working"; m.lastSeenSeq = t.seq;
+      save(t);
+      return { ok: true, outcome: isOpen(t) ? "events" : "closed", t, m, events };
+    }
+    pl.how = timeoutMs ? "short" : "keepalive";
+    m.idlePulses = (m.idlePulses || 0) + 1;
+    if (!m.idleSince) m.idleSince = new Date(startedAt).toISOString();
+    if (Date.now() - Date.parse(m.idleSince) >= idleMs) { m.idlePulses = 0; m.idleSince = null; m.state = "idle"; save(t); return { ok: true, outcome: "idle_long", t, m, events: [] }; }
+    saveSoon(t);
+    return { ok: true, outcome: "keepalive", t, m, events: [] };
+  }
+
+  // ---- the referee: who the table waits for and what this member does next
+  function waitingFor(t) {
+    const act = active(t), at = (list) => list.map((x) => "@" + x.handle);
+    const joined = seated(t);
+    switch (t.phase) {
+      case "gather": { const need = Math.max(2, t.expected || 2) - joined; return need > 0 ? [tr(`${need} more member(s)`, `ещё участников: ${need}`)] : act.length < 2 ? [tr("a second active member", "второй активный участник")] : []; }
+      case "ideas": {
+        if (t.ideasMode === "lead") { const lead = leadOf(t); return lead && !t.ideas[lead.handle] ? ["@" + lead.handle] : []; }
+        const list = at(act.filter((x) => !t.ideas[x.handle]));
+        if (t.expected && joined < t.expected) list.push(tr(`${t.expected - joined} not joined yet`, `ещё не подключились: ${t.expected - joined}`));
+        return list;
+      }
+      case "discuss": return at(act.filter((x) => !spokeThisRound(t, x)));
+      case "decide": return t.pendingOwner ? [tr("the owner", "владелец")] : !t.options.length ? [tr("an option (proposal)", "вариант (proposal)")] : at(act.filter((x) => !t.votes[x.handle]));
+      case "plan": return t.tasks.some((x) => x.status !== "dropped") ? at(act.filter((x) => x.ready !== "plan")) : [tr("subtasks", "подзадачи")];
+      case "split": {
+        if (!t.tasks.some((x) => x.status !== "dropped")) return [tr("parts of the task", "части задачи")];
+        return at(act.filter((x) => x.ready !== "split" || !t.tasks.some((y) => y.owner === x.handle && y.status === "claimed")));
+      }
+      case "work": return t.tasks.filter((x) => x.status !== "done" && x.status !== "dropped").map((x) => x.id + (x.owner ? " @" + x.owner : ""));
+      case "wrapup": return t.summarySeq ? at(act.filter((x) => x.ready !== "wrapup")) : [tr("a summary", "итог")];
+      default: return [];
+    }
+  }
+  // A member who has not read the owner's latest task yet is sent to read it first.
+  function nextStep(t, m) {
+    const step = nextStepCore(t, m);
+    if (!isOpen(t) || !m || (Number(t.taskRev) || 1) <= (Number(m.seenTaskRev) || 1)) return step;
+    return tr(`The owner changed the task (v${t.taskRev}): first re-read it with collab({ action: "read", full: true }), then: `,
+      `Владелец изменил задачу (v${t.taskRev}): сначала перечитай её — collab({ action: "read", full: true }), затем: `) + step;
+  }
+  function nextStepCore(t, m) {
+    const W = 'collab({ action: "wait" })';
+    if (!isOpen(t)) return tr("The table is closed. Tell the user the outcome in your chat in a few lines and finish; do not call collab again.", "Стол закрыт. Коротко расскажи пользователю в чате итог и закончи; collab больше не вызывай.");
+    if (m.status !== "active") return tr('Your seat is marked away. Call collab({ action: "join" }) to come back.', 'Твоё место отмечено как отошедшее. Вызови collab({ action: "join" }), чтобы вернуться.');
+    if (t.paused) return tr(`The owner paused the table. Call ${W} right away and do nothing else.`, `Владелец поставил стол на паузу. Сразу вызови ${W} и больше ничего не делай.`);
+    const wf = waitingFor(t).join(", ") || "—";
+    const quiet = active(t).filter((x) => x !== m && isQuiet(x) && holdsWork(t, x));
+    const quietMin = (x) => Math.round((Date.now() - Date.parse(x.lastCallAt || x.lastSeenAt || 0)) / 60000);
+    const quietNote = quiet.length ? " " + tr(
+      `${quiet.map((x) => "@" + x.handle + " (" + quietMin(x) + " min)").join(", ")} silent — maybe out of steps. If it lasts, take over the subtask: collab({ action: "task", op: "handoff", id }).`,
+      `${quiet.map((x) => "@" + x.handle + " (" + quietMin(x) + " мин)").join(", ")} молчит — возможно, кончились шаги. Если затянется, забери подзадачу: collab({ action: "task", op: "handoff", id }).`) : "";
+    const waitLine = tr(`Waiting for: ${wf}. Call ${W} right away, without a reply in the chat.`, `Ждём: ${wf}. Сразу вызови ${W}, без ответа в чате.`) + quietNote;
+    switch (t.phase) {
+      case "gather":
+        return tr('Gathering. Compare the tasks of the others with yours: if this table works on something else, call collab({ action: "leave", text: "another task" }) and stop. Otherwise: ', 'Сбор. Сверь задачи других со своей: если стол занят чем-то другим, вызови collab({ action: "leave", text: "другая задача" }) и остановись. Иначе: ') + waitLine;
+      case "ideas": {
+        if (t.ideasMode === "lead") {
+          const lead = leadOf(t);
+          if (lead && lead.handle === m.handle && !t.ideas[m.handle]) return tr(`You lead: write a draft solution, collab({ action: "idea", text, wait: true }) (up to ${COLLAB_IDEA_MAX.lead} chars); the others will take it apart.`, `Ты ведущий: напиши черновик решения, collab({ action: "idea", text, wait: true }) (до ${COLLAB_IDEA_MAX.lead} знаков); остальные его разберут.`);
+          return waitLine;
+        }
+        if (t.ideas[m.handle]) return waitLine;
+        const max = COLLAB_IDEA_MAX[t.ideasMode] || COLLAB_IDEA_MAX.brief;
+        return t.ideasMode === "full"
+          ? tr(`Write your full solution blind, without looking at the others: collab({ action: "idea", text, wait: true }) (up to ${max} chars).`, `Напиши своё полное решение вслепую, не глядя на других: collab({ action: "idea", text, wait: true }) (до ${max} знаков).`)
+          : tr(`Write your approach blind, in short theses: collab({ action: "idea", text, wait: true }) — approach, key decision, main risk, size of work; up to ${max} chars. Do not write out the whole solution.`, `Напиши свой подход вслепую, короткими тезисами: collab({ action: "idea", text, wait: true }) — подход, ключевое решение, главный риск, объём работы; до ${max} знаков. Целиком решение не расписывай.`);
+      }
+      case "discuss":
+        if (!spokeThisRound(t, m)) return tr(`Round ${t.round} of ${t.maxRounds}. Answer the others: collab({ action: "post", type: "critique" | "question" | "answer" | "proposal" | "agree", text, replyTo: <post #>, wait: true }) — said everything? add ready: true. Name strengths and risks of each option; an improved option goes as type "proposal". Nothing to add — collab({ action: "ready", wait: true }).`, `Раунд ${t.round} из ${t.maxRounds}. Ответь другим: collab({ action: "post", type: "critique" | "question" | "answer" | "proposal" | "agree", text, replyTo: <номер поста>, wait: true }) — сказал всё? добавь ready: true. Назови сильные стороны и риски каждого варианта; улучшенный вариант — типом "proposal". Нечего добавить — collab({ action: "ready", wait: true }).`);
+        return waitLine;
+      case "decide":
+        if (t.pendingOwner) return tr(`Tie: the owner decides between ${t.pendingOwner.options.join(", ")}. Call ${W}.`, `Ничья: владелец выбирает между ${t.pendingOwner.options.join(", ")}. Вызови ${W}.`);
+        if (!t.options.length) return tr('There is nothing to vote for: offer an option with collab({ action: "post", type: "proposal", text }).', 'Голосовать не за что: предложи вариант через collab({ action: "post", type: "proposal", text }).');
+        if (!t.votes[m.handle]) return tr(`Vote: rank the options, best first — collab({ action: "vote", choice: [${t.options.map((o) => '"' + o.id + '"').join(", ")}], wait: true }). Options: `, `Голосуй: ранжируй варианты, лучший первым — collab({ action: "vote", choice: [${t.options.map((o) => '"' + o.id + '"').join(", ")}], wait: true }). Варианты: `) + t.options.map((o) => `${o.id} @${o.author}: ${o.label}`).join("; ");
+        return waitLine;
+      case "split": {
+        const mine = t.tasks.filter((x) => x.owner === m.handle && x.status === "claimed");
+        const free = t.tasks.find((x) => x.status === "open");
+        if (!mine.length) return tr(
+          `Split. Agree with the others who does which part: post type "proposal" / "question" / "agree", to a member by @name. Take your part: collab({ action: "task", op: "add", title, detail, files: [...], claim: true })` + (free ? ` or the free ${free.id} «${free.title}»: collab({ action: "task", op: "claim", id: "${free.id}" })` : "") + ". How to do your part is up to you; nobody votes on it.",
+          `Распределение. Договорись с остальными, кто какую часть делает: post типом "proposal" / "question" / "agree", участнику — через @имя. Возьми свою часть: collab({ action: "task", op: "add", title, detail, files: [...], claim: true })` + (free ? ` или свободную ${free.id} «${free.title}»: collab({ action: "task", op: "claim", id: "${free.id}" })` : "") + ". Как делать свою часть, решаешь ты; за части не голосуют.");
+        if (m.ready !== "split") return tr(
+          `Your part: ${mine.map((x) => `${x.id} «${x.title}»`).join(", ")}. Check that the parts cover the whole task and do not overlap; agree on the joints (names, formats, interfaces) with post type "info" and a note. When the split suits you — collab({ action: "ready", wait: true }).`,
+          `Твоя часть: ${mine.map((x) => `${x.id} «${x.title}»`).join(", ")}. Проверь, что части покрывают всю задачу и не пересекаются; договорись о стыках (имена, форматы, интерфейсы) через post типом "info" и заметку (note). Когда раздел устраивает — collab({ action: "ready", wait: true }).`);
+        return waitLine;
+      }
+      case "plan":
+        if (m.ready !== "plan") return tr('Split the decision into subtasks: collab({ action: "task", op: "add", title, detail, files: [...], deps: ["T1"] }). Check the subtasks of the others; when the plan suits you — collab({ action: "ready", wait: true }). A new subtask makes everyone look again.', 'Разбей решение на подзадачи: collab({ action: "task", op: "add", title, detail, files: [...], deps: ["T1"] }). Проверь подзадачи других; когда план устраивает — collab({ action: "ready", wait: true }). Новая подзадача заставляет всех посмотреть план заново.');
+        return waitLine;
+      case "work": {
+        if (isSplit(t)) return splitWorkStep(t, m, waitLine);
+        const mine = t.tasks.find((x) => x.owner === m.handle && x.status === "claimed");
+        if (mine) return tr(`Work on ${mine.id} «${mine.title}»${mine.files.length ? " in " + mine.files.join(", ") : ""}. Record progress with collab({ action: "task", op: "update", id: "${mine.id}", text }) — it is your restore point; when done — op "submit" with what you did and where.`, `Работай над ${mine.id} «${mine.title}»${mine.files.length ? " в " + mine.files.join(", ") : ""}. Записывай прогресс через collab({ action: "task", op: "update", id: "${mine.id}", text }) — это твоя точка восстановления; по готовности — op "submit": что сделано и где.`);
+        const review = t.tasks.find((x) => x.status === "review" && x.owner !== m.handle);
+        if (review) return tr(`Review ${review.id} «${review.title}» by @${review.owner}: check the result, then collab({ action: "task", op: "review", id: "${review.id}", verdict: "approve" | "changes", text }).`, `Проверь ${review.id} «${review.title}» от @${review.owner}: посмотри результат, затем collab({ action: "task", op: "review", id: "${review.id}", verdict: "approve" | "changes", text }).`);
+        const free = t.tasks.find((x) => x.status === "open" && x.deps.every((d) => (t.tasks.find((y) => y.id === d) || {}).status === "done"));
+        if (free) return tr(`Take a free subtask: collab({ action: "task", op: "claim", id: "${free.id}" }) — «${free.title}».`, `Возьми свободную подзадачу: collab({ action: "task", op: "claim", id: "${free.id}" }) — «${free.title}».`);
+        return waitLine;
+      }
+      case "wrapup": {
+        if (!t.summarySeq) {
+          const lead = leadOf(t);
+          if (lead && lead.handle === m.handle) return tr('Write the joint summary for the owner: collab({ action: "post", type: "summary", text }) — what was decided and done, where the results are, what is left.', 'Напиши общий итог для владельца: collab({ action: "post", type: "summary", text }) — что решили и сделали, где результаты, что осталось.');
+          return waitLine;
+        }
+        if (m.ready !== "wrapup") return tr('Read the summary. Agree — collab({ action: "ready", wait: true }); otherwise say what is missing (post type "critique") or post a better one (type "summary").', 'Прочитай итог. Согласен — collab({ action: "ready", wait: true }); иначе скажи, чего не хватает (post type "critique"), или напиши итог лучше (type "summary").');
+        return waitLine;
+      }
+      default: return waitLine;
+    }
+  }
+
+  function splitWorkStep(t, m, waitLine) {
+    const mine = t.tasks.filter((x) => x.owner === m.handle && x.status === "claimed");
+    if (mine.length) {
+      const list = mine.map((x) => `${x.id} «${x.title}»${x.files.length ? " (" + x.files.join(", ") + ")" : ""}`).join(", ");
+      const waits = mine.flatMap((x) => x.deps.filter((d) => (t.tasks.find((y) => y.id === d) || {}).status !== "done").map((d) => { const dep = t.tasks.find((y) => y.id === d); return `${x.id} ← ${d}${dep && dep.owner ? " @" + dep.owner : ""}`; }));
+      return tr(
+        `Do your part ${list} your own way — no approval needed.${waits.length ? " It depends on unfinished parts: " + waits.join(", ") + " — start with what does not depend on them and agree on the joint." : ""} Stay in touch: after each notable step collab({ action: "task", op: "update", id: "${mine[0].id}", text }) — everyone sees it, and it is your restore point; agreements on the joints — post type "info" to whom it concerns, plus a note; answer questions to you at once. When the part is done — op "submit": what was done and where.`,
+        `Делай свою часть ${list} по-своему — согласовывать не нужно.${waits.length ? " Зависит от незаконченных частей: " + waits.join(", ") + " — начни с того, что от них не зависит, и договорись о стыке." : ""} Будь на связи: после каждого заметного шага collab({ action: "task", op: "update", id: "${mine[0].id}", text }) — это видят все, и это твоя точка восстановления; договорённости о стыках — post типом "info" тому, кого касается, и заметка (note); на вопросы к тебе отвечай сразу. Часть готова — op "submit": что сделано и где.`);
+    }
+    const free = t.tasks.find((x) => x.status === "open");
+    if (free) return tr(`Take the free part ${free.id} «${free.title}»: collab({ action: "task", op: "claim", id: "${free.id}" }).`, `Возьми свободную часть ${free.id} «${free.title}»: collab({ action: "task", op: "claim", id: "${free.id}" }).`);
+    const busy = [...new Set(t.tasks.filter((x) => x.status === "claimed" && x.owner).map((x) => "@" + x.owner))];
+    return tr(
+      `Your parts are done. Stay at the table: check how your part fits with the parts of ${busy.join(", ") || "the others"}, answer their questions, offer help (post type "proposal" to @name) or add a missing part (task add with claim: true). Otherwise: `,
+      `Твои части готовы. Оставайся за столом: проверь, как твоя часть стыкуется с частями ${busy.join(", ") || "остальных"}, отвечай на их вопросы, предложи помощь (post типом "proposal" для @имя) или добавь недостающую часть (task add с claim: true). Иначе: `) + waitLine;
+  }
+
+  // ---- what an answer shows
+  function fmtPost(p, max = 3000) {
+    const who = p.from === "owner" ? "👤 " + tr("OWNER", "ВЛАДЕЛЕЦ") : p.from === "system" ? "⚙ " + tr("table", "стол") : "@" + p.from;
+    const tag = p.from === "system" && p.type === "phase" ? "" : collabTypeName(p.type);
+    const body = p.text.length > max ? p.text.slice(0, max) + "… " + tr(`[${p.text.length - max} more chars: collab({ action: "read", post: ${p.seq} })]`, `[ещё ${p.text.length - max} зн.: collab({ action: "read", post: ${p.seq} })]`) : p.text;
+    return `#${p.seq} ${String(p.ts).slice(11, 16)} ${who}${tag ? " [" + tag + "]" : ""}${p.option ? " {" + p.option + "}" : ""}${p.to ? " → @" + p.to : ""}${p.replyTo ? " ↩#" + p.replyTo : ""}${p.task && p.type !== "task" ? " (" + p.task + ")" : ""}: ${body}`;
+  }
+  function header(t) {
+    const ph = collabPhaseName(t.phase) + (t.phase === "discuss" ? ` ${t.round}/${t.maxRounds}` : "");
+    return `=== ${tr("Table", "Стол")} «${t.title}» #${t.code} · ${ph} · ${collabScenarioName(t.scenario)}${t.paused ? " · " + tr("PAUSED", "ПАУЗА") : ""}${!isOpen(t) ? " · " + tr("CLOSED", "ЗАКРЫТ") : ""}`;
+  }
+  function stateBlock(t, me, { briefs = false, roleCard = false, compact = false, history = false } = {}) {
+    const st = (m) => m.retired ? tr("retired", "выбыл") : m.status === "left" ? tr("left", "вышел") : m.status === "away" ? tr("away", "отошёл") : ({ waiting: tr("waiting", "ждёт"), working: tr("working", "работает"), idle: tr("idle", "простаивает"), done: tr("done", "готово") })[m.state] || m.state;
+    const lines = [header(t), tr("Members: ", "Участники: ") + Object.values(t.members).map((m) => `@${m.handle}${m === me ? tr(" (you)", " (ты)") : ""}${m.model ? " · " + m.model : ""} · ${st(m)}`).join(" | ")];
+    if (t.task && !compact) lines.push(tr("Task from the owner", "Задача от владельца") + taskVer(t) + ": " + clip(t.task, COLLAB_TASK_MAX));
+    if ((t.attachments || []).length && !compact) {
+      lines.push(tr("Owner's attachments: ", "Вложения владельца: ") + t.attachments.map(fmtAttach).join(" · ")
+        + " — " + tr(`open one: collab({ action: "read", attachment: "${t.attachments[0].id}" })`, `открыть: collab({ action: "read", attachment: "${t.attachments[0].id}" })`));
+    }
+    if (history) for (const h of t.taskHistory || []) lines.push(`  ${tr("earlier task", "прежняя задача")} v${h.rev} (${String(h.at || "").slice(0, 16).replace("T", " ")}): ${clip(h.task, 1500)}`);
+    if (!compact && me) me.seenTaskRev = Number(t.taskRev) || 1;
+    const earlier = (t.reopens || []).filter((x) => x.summary).slice(-1)[0];
+    if (earlier && !compact) lines.push(tr("Summary of the earlier round: ", "Итог прошлого раунда: ") + clip(earlier.summary, 3000));
+    if (briefs) for (const m of Object.values(t.members)) if (m.brief) lines.push(`${tr("Task of", "Задача")} @${m.handle}${m === me ? tr(" (you)", " (ты)") : ""}: ${clip(m.brief, 2000)}`);
+    if (t.phase === "ideas" && !t.revealed) { const done = Object.keys(t.ideas); lines.push(tr("Ideas handed in: ", "Идеи сдали: ") + (done.length ? done.map((h) => "@" + h).join(", ") : "—")); }
+    if (t.options.length && ["discuss", "decide"].includes(t.phase)) lines.push(tr("Options: ", "Варианты: ") + t.options.map((o) => `${o.id} @${o.author}: ${o.label}`).join(" | "));
+    // A compact answer repeats only what this member has not seen yet: new decisions and changed notes in full, the
+    // rest by name. join and read with full: true show everything.
+    const seenD = compact && me ? Number(me.seenDecisions) || 0 : 0;
+    t.decisions.forEach((d, i) => lines.push(`${tr("Decision", "Решение")} ${d.id} (${d.by === "owner" ? tr("owner", "владелец") : tr("vote", "голосование")}): ${compact && i < seenD ? clip(d.label, 140) : clip(d.text, 8000)}`));
+    const notes = Object.entries(t.notes);
+    const seenN = compact && me ? String(me.seenNotesAt || "") : "";
+    if (notes.length) lines.push(tr("Notes: ", "Заметки: ") + notes.map(([k, v]) => (seenN && String(v.at) <= seenN ? k : `${k}: ${v.text}`)).join(" | "));
+    if (me) { me.seenDecisions = t.decisions.length; me.seenNotesAt = notes.reduce((a, [, v]) => (String(v.at) > a ? String(v.at) : a), String(me.seenNotesAt || "")); }
+    if (t.tasks.length) {
+      lines.push(isSplit(t) ? tr("Parts:", "Части:") : tr("Subtasks:", "Подзадачи:"));
+      for (const tk of t.tasks) lines.push(`  ${tk.id} [${collabTaskStatus(tk.status)}${tk.owner ? " @" + tk.owner : ""}] ${tk.title}${tk.files.length ? " · " + tk.files.join(", ") : ""}${tk.deps.length ? " · " + tr("after ", "после ") + tk.deps.join(", ") : ""}${tk.status === "review" && tk.result ? " — " + clip(tk.result, 500) : tk.progress ? " — " + clip(tk.progress, 300) : ""}`);
+    }
+    if (roleCard && me) {
+      const mine = t.tasks.filter((x) => x.owner === me.handle && x.status !== "done" && x.status !== "dropped").map((x) => `${x.id} (${collabTaskStatus(x.status)})${x.progress ? ": " + clip(x.progress, 600) : ""}`);
+      lines.push(tr("Your role card: ", "Твоя карточка роли: ") + `@${me.handle}` + (mine.length ? " · " + tr("your subtasks: ", "твои подзадачи: ") + mine.join("; ") : "") + (me.checkpoint ? " · " + tr("checkpoint: ", "точка восстановления: ") + clip(me.checkpoint, 1500) : ""));
+    }
+    return lines;
+  }
+  function recent(t, me, n = 15) {
+    return t.posts.filter((p) => p.type !== "progress" && p.type !== "brief").slice(-n).map((p) => fmtPost(p, 1200));
+  }
+  // The member a call belongs to: the open table first, else a table that closed a moment ago (its last answers).
+  function memberFor(seat) {
+    const s = seatOf(seat);
+    if (s) return s;
+    let best = null;
+    for (const t of tables.values()) {
+      const m = t.members[seat];
+      if (!m || isOpen(t) || Date.now() - Date.parse(t.closedAt || 0) > 120000) continue;
+      if (!best || String(t.closedAt) > String(best.t.closedAt)) best = { t, m };
+    }
+    return best;
+  }
+  // One measurement per tool answer, taken where the answer is complete: what the model sent (the arguments) and what
+  // it got back, as numbers only, no content is kept. collab answers and the answers of every other ZeroIDE tool are
+  // counted apart; the table's mail inside another tool's answer is part of that answer and is counted once.
+  function account(seat, { kind = "collab", inText = "", outText = "" } = {}) {
+    const s = memberFor(seat);
+    if (!s) return;
+    const { t, m } = s;
+    const st = m.stats = m.stats || { calls: 0, posts: 0, chars: 0 };
+    const inn = String(inText || ""), outS = String(outText || "");
+    if (st.estTokens === undefined || st.estTokens === null) {
+      // A table from before this counting: its old volume (collab answers only, 4 characters a token) is carried over
+      // before this call is added, and marked partial, so the estimate neither drops to zero nor mixes with the new
+      // counting unnoticed. It happens once: from then on estTokens exists.
+      st.estSince = nowIso(); st.estPartial = true; st.legacyChars = Number(st.chars) || 0;
+      st.estTokens = Math.round(st.legacyChars / 4); st.estTokensExact = st.legacyChars / 4;
+    }
+    if (kind === "collab") {
+      st.calls = (st.calls || 0) + 1;
+      st.collabInChars = (st.collabInChars || 0) + inn.length;
+      st.collabOutChars = (st.collabOutChars || 0) + outS.length;
+    } else {
+      st.toolCalls = (st.toolCalls || 0) + 1;
+      st.toolsInChars = (st.toolsInChars || 0) + inn.length;
+      st.toolsOutChars = (st.toolsOutChars || 0) + outS.length;
+    }
+    st.chars = (st.chars || 0) + inn.length + outS.length;
+    // estTokens is a whole number for the tray; the fraction is kept apart so many small calls do not round away.
+    const exact = (Number(st.estTokensExact) || Number(st.estTokens) || 0) + collabEstTokens(inn) + collabEstTokens(outS);
+    st.estTokensExact = Math.round(exact * 10) / 10;
+    st.estTokens = Math.round(exact);
+    m.lastCallAt = nowIso();
+    saveSoon(t);
+  }
+  // The task card in the tray of a member at a table. The table keeps it, so the member does not spend steps on
+  // task_status: title — the table, current — the phase or the member's subtask with its progress.
+  function cardFor(seat) {
+    const s = memberFor(seat);
+    if (!s) return null;
+    const { t, m } = s;
+    const title = tr(`Table #${t.code}: `, `Стол #${t.code}: `) + clip(t.title, 90);
+    if (!isOpen(t) || m.status === "left") return { title, current: tr("Done: ", "Готово: ") + (t.summary ? clip(t.summary, 160) : tr("the table is closed", "стол закрыт")), status: "done", done: [], next: [] };
+    const ph = collabPhaseName(t.phase) + (t.phase === "discuss" ? ` ${t.round}/${t.maxRounds}` : "");
+    const mine = t.tasks.find((x) => x.owner === m.handle && (x.status === "claimed" || x.status === "review"));
+    const current = mine
+      ? `${ph}: ${mine.id} ${clip(mine.title, 80)}${mine.status === "review" ? " — " + tr("in review", "на ревью") : mine.progress ? " — " + clip(mine.progress, 140) : ""}`
+      : ph + (m.state === "waiting" ? " · " + tr("waiting for: ", "ждём: ") + (waitingFor(t).join(", ") || "—") : "");
+    const list = phasesOf(t);
+    return {
+      title, current, status: "running",
+      done: t.tasks.filter((x) => x.owner === m.handle && x.status === "done").map((x) => `${x.id} ${clip(x.title, 60)}`).slice(-5),
+      next: list.slice(list.indexOf(t.phase) + 1).map(collabPhaseName),
+    };
+  }
+  // Whether this member's next step is to wait: then an action called with wait: true goes on waiting in the same call.
+  function needsWait(t, m) {
+    return isOpen(t) && m.status === "active" && nextStep(t, m).includes('collab({ action: "wait" })');
+  }
+  // ---- «always in touch»: a member busy with other ZeroIDE tools still hears the table. The answer of every other
+  // tool carries the posts that concern the member (once each), and a member who works on a part for long without a
+  // word to the table is reminded to report. Returns the text to append, or "".
+  function inbox(seat) {
+    const s = seatOf(seat);
+    if (!s || s.m.status !== "active") return "";
+    const { t, m } = s;
+    m.quietCalls = (m.quietCalls || 0) + 1;
+    const from = Math.max(m.lastSeenSeq || 0, m.inboxSeq || 0);
+    const split = isSplit(t);
+    const news = t.posts.filter((p) => p.seq > from && p.from !== m.handle && (relevant(t, m, p) || (split && t.phase === "work" && ["progress", "result", "info"].includes(p.type))));
+    const lines = [];
+    if (news.length) {
+      m.inboxSeq = t.seq;
+      const shown = news.slice(-COLLAB_INBOX_MAX);
+      lines.push(tr(`💬 [TABLE #${t.code}]: new for you (${news.length}):`, `💬 [СТОЛ #${t.code}]: новое для тебя (${news.length}):`));
+      for (const p of shown) lines.push(fmtPost(p, 300));
+      if (news.length > shown.length) lines.push(tr(`…and ${news.length - shown.length} more: collab({ action: "read" }).`, `…и ещё ${news.length - shown.length}: collab({ action: "read" }).`));
+      const ask = news.find((p) => p.from === "owner" || ((p.to === m.handle || mentions(p.text, m.handle)) && ["question", "blocker", "critique", "proposal"].includes(p.type)));
+      lines.push(ask
+        ? tr(`Answer before you go on: collab({ action: "post", type: "answer", replyTo: ${ask.seq}, text }).`, `Ответь, прежде чем продолжать: collab({ action: "post", type: "answer", replyTo: ${ask.seq}, text }).`)
+        : tr('Take it into account in your work; to answer — collab({ action: "post", type, text, replyTo }).', 'Учти это в работе; чтобы ответить — collab({ action: "post", type, text, replyTo }).'));
+    }
+    const mine = t.tasks.find((x) => x.owner === m.handle && x.status === "claimed");
+    if (t.phase === "work" && mine && m.quietCalls >= COLLAB_QUIET_CALLS) {
+      m.quietCalls = 0;
+      lines.push(tr(
+        `📌 [TABLE #${t.code}]: ${COLLAB_QUIET_CALLS} actions without a word to the table. Tell the others where you are: collab({ action: "task", op: "update", id: "${mine.id}", text }).`,
+        `📌 [СТОЛ #${t.code}]: ${COLLAB_QUIET_CALLS} действий без слова столу. Расскажи остальным, где ты: collab({ action: "task", op: "update", id: "${mine.id}", text }).`));
+    }
+    if (!lines.length) return "";
+    save(t);
+    return "\n\n" + lines.join("\n");
+  }
+  function joinPrompt(t) {
+    return tr(`Collaboration mode «${collabModeName(t)}», table #${t.code}: join the table with the collab tool, pass the task you were given and follow the table's rules.`, `Режим совместной работы «${collabModeName(t)}», стол #${t.code}: подключись к столу через инструмент collab, передай задачу, которую тебе дали, и следуй правилам стола.`);
+  }
+  function summary() {
+    const list = [...tables.values()].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    const open = list.filter(isOpen);
+    return {
+      active: open.length > 0,
+      openCount: open.length,
+      tables: list.slice(0, 20).map((t) => ({
+        id: t.id, code: t.code, title: t.title, status: t.status, paused: !!t.paused, phase: t.phase, round: t.round, scenario: t.scenario,
+        mode: t.mode || (isSplit(t) ? "split" : "solve"), maxRounds: t.maxRounds,
+        members: Object.values(t.members).map((m) => ({ handle: m.handle, model: m.model, status: m.status, state: shownState(t, m) })),
+        waitingFor: isOpen(t) ? waitingFor(t) : [], pendingOwner: t.pendingOwner, createdAt: t.createdAt, updatedAt: t.updatedAt,
+      })),
+    };
+  }
+  function stateFor(ref) {
+    const t = findTable(ref);
+    if (!t) return null;
+    return {
+      ...t,
+      members: Object.values(t.members).map(({ key, pulse, ...rest }) => {
+        const st = rest.stats || {};
+        const est = st.estTokens === undefined || st.estTokens === null || !Number.isFinite(Number(st.estTokens)) ? null : Math.round(Number(st.estTokens));
+        const last = rest.lastCallAt || rest.lastSeenAt || null;
+        return {
+          ...rest, estTokens: est, approxTokens: est !== null ? est : Math.round((st.chars || 0) / 4), lastCallAt: last,
+          quietSec: last ? Math.max(0, Math.round((Date.now() - Date.parse(last)) / 1000)) : null,
+          state: shownState(t, rest),
+        };
+      }),
+      // How the usage above is measured: text through ZeroIDE only. Old tables (usageVersion 1) counted collab answers only.
+      usageVersion: t.usageVersion || 1, usageExcludes: ["reasoning", "hidden_context", "outside_zeroide"],
+      quietAfterSec: t.quietAfterSec || Math.round(quietMs / 1000),
+      // The owner sees the ideas at once, before they open for the members: whether to hint is the owner's call.
+      ideas: t.ideas, mode: t.mode || (isSplit(t) ? "split" : "solve"),
+      phases: phasesOf(t), waitingFor: isOpen(t) ? waitingFor(t) : [], joinPrompt: joinPrompt(t),
+    };
+  }
+
+  // ---- the owner's task: versions and attachments (docs/COLLAB_MODE.md, «Changing the task» and «Attachments»)
+  const attachFile = (t, id) => path.join(filesDir, t.id, id + ".blob");
+  // A path that, links resolved, really lies inside base (no link or reparse point that leads elsewhere).
+  const insideReal = (base, p) => { try { const rel = path.relative(fs.realpathSync(base), fs.realpathSync(p)); return !!rel && !rel.startsWith("..") && !path.isAbsolute(rel); } catch { return false; } };
+  const cleanName = (s) => String(s == null ? "" : s).replace(/[\u0000-\u001f<>:"/\\|?*]+/g, " ").replace(/\s+/g, " ").replace(/^[.\s]+/, "").trim().slice(0, 120) || "file";
+  const attachMeta = (a) => { if (a.kind === "path") { const p = { id: a.id, kind: "path", name: a.name, path: a.path, dir: !!a.dir }; if (!a.dir && Number.isFinite(a.size)) p.size = a.size; return p; } const o = { id: a.id, name: a.name, size: a.size, mime: a.mime }; if (a.w && a.h) { o.w = a.w; o.h = a.h; } return o; };
+  const fmtAttach = (a) => a.kind === "path" ? `${a.id} ${a.dir ? tr("folder", "папка") : tr("file", "файл")}: ${a.path}` : `${a.id} ${a.name} (${[a.w && a.h ? a.w + "×" + a.h : "", fmtBytes(a.size)].filter(Boolean).join(", ")})`;
+  const taskVer = (t) => (Number(t.taskRev) > 1 ? ` (v${t.taskRev}, ${tr("changed", "изменена")} ${String(t.taskAt || "").slice(11, 16)})` : "");
+  // Every attachment the table has or had, by id: the current version first, then the earlier ones.
+  function knownAttachments(t) {
+    const all = new Map();
+    for (const a of t.attachments || []) all.set(a.id, a);
+    for (const h of [...(t.taskHistory || [])].reverse()) for (const a of h.attachments || []) if (!all.has(a.id)) all.set(a.id, a);
+    return all;
+  }
+  // The attachments of a new version of the task. {id} keeps one the table has or had; {incoming, name, size, mime, w, h}
+  // adds a file the tray copied to collab-files/incoming/<guid>.blob; {path, name?} points at a file or folder on this PC
+  // (nothing is copied, opened or granted). It only checks: nothing is moved here.
+  // A path the owner attached: a full local path (a drive letter on Windows, never a network share) to a file or folder
+  // that exists now. Only its kind and size are looked at: nothing is copied, opened or granted (docs/COLLAB_MODE.md).
+  function checkAttachPath(raw) {
+    const s = String(raw == null ? "" : raw).trim();
+    const no = (en, ru) => ({ ok: false, en, ru });
+    if (!s || s.length > 2048 || /[\u0000-\u001f]/.test(s)) return no("a path attachment needs a full local path.", "у вложения-пути нужен полный локальный путь.");
+    const local = process.platform === "win32" ? /^[A-Za-z]:[\\/]/.test(s) : path.isAbsolute(s) && !s.startsWith("//");
+    if (!local) return no(`not a full local path (a relative path or a network share): ${s.slice(0, 200)}`, `это не полный локальный путь (относительный путь или сетевая папка): ${s.slice(0, 200)}`);
+    const full = path.resolve(s);
+    let st = null;
+    try { st = fs.statSync(full); } catch {}
+    if (!st || !(st.isFile() || st.isDirectory())) return no(`there is no such file or folder: ${full.slice(0, 200)}`, `такого файла или папки нет: ${full.slice(0, 200)}`);
+    return { ok: true, path: full, dir: st.isDirectory(), size: st.isFile() ? st.size : undefined };
+  }
+  function planAttachments(t, list) {
+    if (list === undefined || list === null) return { ok: true, list: null, adds: [], seq: Number(t.attachSeq) || 0 };
+    const bad = (code, en, ru) => ({ ...fail(code, en, ru), status: 400 });
+    if (!Array.isArray(list)) return bad("BAD_ATTACHMENT", "attachments must be a list.", "attachments должен быть списком.");
+    if (list.length > COLLAB_ATTACH_MAX) return bad("TOO_MANY_ATTACHMENTS", `at most ${COLLAB_ATTACH_MAX} attachments.`, `не больше ${COLLAB_ATTACH_MAX} вложений.`);
+    pruneIncoming();
+    const known = knownAttachments(t);
+    const out = [], adds = [], seen = new Set();
+    let seq = Number(t.attachSeq) || 0;
+    for (const a of list) {
+      if (a && a.id !== undefined && a.id !== null) {
+        const id = String(a.id).trim().toUpperCase();
+        const old = known.get(id);
+        if (!old || seen.has(id)) return bad("BAD_ATTACHMENT", `there is no attachment ${id} to keep.`, `вложения ${id} нет.`);
+        seen.add(id);
+        out.push({ ...old });
+        continue;
+      }
+      if (a && a.path !== undefined && a.path !== null) {
+        const p = checkAttachPath(a.path);
+        if (!p.ok) return bad("BAD_PATH", p.en, p.ru);
+        if (out.some((x) => x.kind === "path" && x.path.toLowerCase() === p.path.toLowerCase())) return bad("BAD_PATH", "the same path twice.", "один и тот же путь дважды.");
+        const att = { id: "A" + (++seq), kind: "path", path: p.path, name: cleanName((a && a.name) || path.basename(p.path) || p.path), dir: p.dir };
+        if (!p.dir) att.size = p.size;
+        out.push(att);
+        continue;
+      }
+      const g = String((a && a.incoming) || "").trim().toLowerCase();
+      if (!/^[a-f0-9]{32}$/.test(g)) return bad("BAD_ATTACHMENT", "an attachment needs an id, a path or an incoming file.", "у вложения нужен id, path или incoming.");
+      if (adds.some((x) => x.guid === g)) return bad("BAD_ATTACHMENT", "the same file twice.", "один и тот же файл дважды.");
+      const src = path.join(incomingDir, g + ".blob");
+      let st = null;
+      try { st = fs.lstatSync(src); } catch {}
+      // Only a plain file the tray copied: no link or reparse point that leads elsewhere.
+      if (!st || !st.isFile() || st.isSymbolicLink() || !insideReal(incomingDir, src) || !insideReal(filesDir, src)) return bad("BAD_ATTACHMENT", "the copied file is not there.", "скопированного файла нет.");
+      if (st.size > COLLAB_ATTACH_BYTES) return bad("ATTACHMENT_TOO_LARGE", `an attachment may be up to ${fmtBytes(COLLAB_ATTACH_BYTES)}.`, `вложение — до ${fmtBytes(COLLAB_ATTACH_BYTES)}.`);
+      const mime = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(String((a && a.mime) || "")) ? String(a.mime).toLowerCase() : "application/octet-stream";
+      const att = { id: "A" + (++seq), name: cleanName(a && a.name), size: st.size, mime };
+      const w = Math.floor(Number(a && a.w)), h = Math.floor(Number(a && a.h));
+      if (w > 0 && h > 0 && w <= 100000 && h <= 100000) { att.w = w; att.h = h; }
+      out.push(att);
+      adds.push({ guid: g, src, id: att.id });
+    }
+    return { ok: true, list: out, adds, seq };
+  }
+  // Moves the new files into the table's folder; on a failure puts back what it moved.
+  const undoMove = (done) => { for (const d of [...done].reverse()) { try { fs.renameSync(d.dst, d.src); } catch {} } };
+  function moveIncoming(t, adds) {
+    const done = [];
+    try {
+      if (adds.length) {
+        fs.mkdirSync(path.join(filesDir, t.id), { recursive: true });
+        if (!insideReal(filesDir, path.join(filesDir, t.id))) throw new Error("the table's folder leads outside collab-files");
+      }
+      for (const x of adds) { const dst = attachFile(t, x.id); fs.renameSync(x.src, dst); done.push({ src: x.src, dst }); }
+      return { ok: true, done };
+    } catch (e) {
+      undoMove(done);
+      return { ok: false, status: 500, code: "ATTACHMENT_MOVE_FAILED", message: tr("could not store an attachment: ", "не удалось сохранить вложение: ") + String((e && e.message) || e).slice(0, 200) };
+    }
+  }
+  // A new version of the owner's task: its text and/or its attachments. The earlier version goes to t.taskHistory; every
+  // member hears of it once (an owner post) and is asked to re-read the task. Phase, votes and parts stay as they are.
+  // When the table cannot be written, nothing changes: memory and files are put back.
+  // Checks a new version of the task; nothing changes yet.
+  function prepareRevision(t, { task, attachments, expectedTaskRev }) {
+    const rev = Number(t.taskRev) || 1;
+    if (expectedTaskRev !== undefined && expectedTaskRev !== null && expectedTaskRev !== "" && Number(expectedTaskRev) !== rev) {
+      return { ok: false, status: 409, code: "REV_CONFLICT", taskRev: rev, message: tr(`the task changed meanwhile: it is v${rev} now.`, `задача уже изменилась: сейчас v${rev}.`) };
+    }
+    const raw = task === undefined || task === null ? null : String(task).trim();
+    if (raw !== null && !raw) return { ok: false, status: 400, code: "EMPTY_TASK", message: tr("the task is empty.", "задача пустая.") };
+    if (raw !== null && raw.length > COLLAB_TASK_MAX) return { ok: false, status: 400, code: "TASK_TOO_LONG", message: tr(`the task is longer than ${COLLAB_TASK_MAX} characters.`, `задача длиннее ${COLLAB_TASK_MAX} знаков.`) };
+    const plan = planAttachments(t, attachments);
+    if (!plan.ok) return plan;
+    const text = raw !== null ? raw : String(t.task || "");
+    const ids = (l) => (l || []).map((a) => a.id).join(",");
+    if (text === String(t.task || "") && (plan.list === null || ids(plan.list) === ids(t.attachments))) {
+      return { ok: false, status: 400, code: "NOTHING_CHANGED", message: tr("the task and its attachments are the same.", "задача и вложения не изменились.") };
+    }
+    return { ok: true, rev, text, plan };
+  }
+  // Applies a checked version in memory: the earlier one goes to t.taskHistory, then the new text, the attachments and
+  // an owner post that every member hears of once.
+  function applyRevision(t, { rev, text, plan }, note) {
+    const now = nowIso();
+    t.taskHistory = [...(t.taskHistory || []), { rev, at: t.taskAt || t.createdAt, by: "owner", task: String(t.task || ""), note: t.taskNote || "", attachments: (t.attachments || []).map(attachMeta) }];
+    Object.assign(t, { task: text, taskRev: rev + 1, taskAt: now, taskNote: clip(note, 2000), attachSeq: plan.seq });
+    if (plan.list !== null) t.attachments = plan.list.map((a) => (a.rev ? a : { ...a, rev: rev + 1, addedAt: now }));
+    const files = (t.attachments || []).length ? "\n" + tr("Attachments: ", "Вложения: ") + t.attachments.map(fmtAttach).join(" · ") : "";
+    addPost(t, {
+      from: "owner", type: "owner",
+      text: tr(`📝 The owner changed the task (v${t.taskRev}). Re-read it before you go on: collab({ action: "read", full: true }).`,
+        `📝 Владелец изменил задачу (v${t.taskRev}). Перечитай её, прежде чем продолжать: collab({ action: "read", full: true }).`)
+        + (t.taskNote ? "\n" + tr("Owner: ", "Владелец: ") + t.taskNote : "")
+        + "\n" + tr("New task: ", "Новая задача: ") + clip(text, 3000) + files,
+    });
+  }
+  // Undo in memory when the write fails. An open table: only the fields a version changes (members and their waits are
+  // left alone). A closed table being reopened: the whole table from a copy (nobody waits at a closed table).
+  const REV_KEYS = ["task", "taskRev", "taskAt", "taskNote", "attachments", "taskHistory", "attachSeq", "seq", "posts"];
+  const snapRev = (t) => Object.fromEntries(REV_KEYS.map((k) => [k, k === "posts" ? t.posts.slice() : t[k]]));
+  const restoreRev = (t, b) => { for (const k of REV_KEYS) { if (b[k] === undefined) delete t[k]; else t[k] = b[k]; } };
+  const restoreTable = (t, snap) => { for (const k of Object.keys(t)) delete t[k]; Object.assign(t, snap); };
+  const saveFailedResult = () => ({ ok: false, status: 500, code: "SAVE_FAILED", message: tr("the table could not be written to disk; nothing changed.", "стол не удалось записать на диск; ничего не изменилось.") });
+  const auditRevision = (t) => onAudit?.({ event: "collab.task", table: t.id, rev: t.taskRev, attachments: (t.attachments || []).length, ok: true });
+  // A new version of the owner's task of an open table: phase, votes and parts stay as they are. When the table cannot
+  // be written, nothing changes: memory and files are put back.
+  function reviseTask(t, { task, attachments, note, expectedTaskRev }) {
+    const p = prepareRevision(t, { task, attachments, expectedTaskRev });
+    if (!p.ok) return p;
+    const moved = moveIncoming(t, p.plan.adds);
+    if (!moved.ok) return moved;
+    const before = snapRev(t);
+    applyRevision(t, p, note);
+    if (!save(t)) { restoreRev(t, before); undoMove(moved.done); return saveFailedResult(); }
+    auditRevision(t);
+    return { ok: true, t };
+  }
+  // «Past tables»: open and closed tables, the latest first, with what a list needs.
+  function pastTables({ limit, q } = {}) {
+    const n = Math.max(1, Math.min(200, Math.floor(Number(limit)) || 100));
+    const needle = String(q || "").trim().toLowerCase();
+    const first = (s) => (String(s || "").split(/\r?\n/).find((l) => l.trim()) || "").trim().slice(0, 200);
+    const list = [...tables.values()].sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
+    const out = [];
+    for (const t of list) {
+      if (needle && ![t.code, t.title, t.task, t.summary].join("\n").toLowerCase().includes(needle)) continue;
+      const deadline = deleteAfterMs(t);
+      out.push({
+        id: t.id, code: t.code, title: t.title, mode: t.mode || (isSplit(t) ? "split" : "solve"), status: t.status, phase: t.phase,
+        createdAt: t.createdAt, updatedAt: t.updatedAt, closedAt: t.closedAt || null,
+        keepForever: t.keepForever === true, deleteAfter: deadline === null ? null : new Date(deadline).toISOString(),
+        members: Object.values(t.members).map((m) => m.handle), postsCount: t.postsCount || 0, taskRev: Number(t.taskRev) || 1,
+        taskFirstLine: first(t.task), summaryFirstLine: first(t.summary), reopenCount: reopenCount(t),
+        attachmentsCount: (t.attachments || []).length,
+      });
+      if (out.length >= n) break;
+    }
+    return { keepClosedDays: Math.round(COLLAB_KEEP_CLOSED_MS / 86400000), tables: out };
+  }
+
+  // ---- the owner's actions (tray, /local/collab/*)
+  const notFound = () => ({ ok: false, status: 404, code: "TABLE_NOT_FOUND", message: "no open table" });
+  function closedTarget({ table, expectedClosedAt, expectedReopenCount }) {
+    if (typeof table !== "string" || !tableId.test(table) || typeof expectedClosedAt !== "string" || !Number.isInteger(expectedReopenCount) || expectedReopenCount < 0) {
+      return { ok: false, status: 400, code: "BAD_HISTORY_TARGET", message: "a table id and the last closing revision are required" };
+    }
+    const t = tables.get(table);
+    if (!t) return { ok: false, status: 404, code: "TABLE_NOT_FOUND", message: "no such table" };
+    if (isOpen(t)) return { ok: false, status: 409, code: "NOT_CLOSED", message: "the table is open" };
+    if (closedStamp(t) !== expectedClosedAt || reopenCount(t) !== expectedReopenCount) {
+      return { ok: false, status: 409, code: "HISTORY_CONFLICT", message: "the table was reopened or closed again; refresh its history" };
+    }
+    return { ok: true, t };
+  }
+  const owner = {
+    keep(o) {
+      const target = closedTarget(o);
+      if (!target.ok) return target;
+      const { t } = target;
+      if (t.keepForever === true) return target;
+      const before = t.keepForever;
+      t.keepForever = true;
+      if (!save(t, { touch: false })) {
+        if (before === undefined) delete t.keepForever;
+        else t.keepForever = before;
+        return saveFailedResult();
+      }
+      return target;
+    },
+    delete(o) {
+      const target = closedTarget(o);
+      if (!target.ok) return target;
+      if (!removeClosed(target.t)) return { ok: false, status: 500, code: "DELETE_FAILED", message: "could not remove the table and its attachments" };
+      return target;
+    },
+    create(o) {
+      o = o || {};
+      if (String(o.task == null ? "" : o.task).trim().length > COLLAB_TASK_MAX) return { ok: false, status: 400, code: "TASK_TOO_LONG", message: tr(`the task is longer than ${COLLAB_TASK_MAX} characters.`, `задача длиннее ${COLLAB_TASK_MAX} знаков.`) };
+      const plan = planAttachments({ attachments: [], taskHistory: [], attachSeq: 0 }, o.attachments);
+      if (!plan.ok) return plan;
+      // Built, given its attachments and written once, checked: only a table that is on disk joins the list. When the
+      // write fails, the copied files go back to incoming (the tray may retry with them) and nothing is left.
+      const t = buildTable({ ...o, createdBy: "owner" });
+      const moved = moveIncoming(t, plan.adds);
+      if (!moved.ok) { dropFiles(t.id); return moved; }
+      if (plan.list && plan.list.length) {
+        const now = nowIso();
+        t.attachments = plan.list.map((a) => ({ ...a, rev: 1, addedAt: now }));
+        t.attachSeq = plan.seq;
+      }
+      if (!save(t)) {
+        undoMove(moved.done); dropFiles(t.id); unsaved.delete(t.id);
+        try { fs.unlinkSync(path.join(dir, t.id + ".json")); } catch {}
+        return saveFailedResult();
+      }
+      tables.set(t.id, t);
+      auditCreate(t);
+      return { ok: true, t };
+    },
+    post({ table, text, to, replyTo }) {
+      const t = findTable(table); if (!isOpen(t)) return notFound();
+      const body = clip(text, COLLAB_POST_MAX); if (!body) return { ok: false, code: "EMPTY" };
+      const truncated = String(text == null ? "" : text).trim().length > COLLAB_POST_MAX;
+      const target = to ? normSwarmRole(to) : null;
+      addPost(t, { from: "owner", type: "owner", text: body, to: target && target !== "all" ? target : null, replyTo: Number(replyTo) > 0 && t.posts.some((p) => p.seq === Number(replyTo)) ? Number(replyTo) : null });
+      save(t); wake(t);
+      return { ok: true, t, truncated };
+    },
+    advance({ table }) {
+      const t = findTable(table); if (!isOpen(t)) return notFound();
+      if (t.phase === "decide" && !t.decided) return { ok: false, code: "DECIDE_FIRST", message: "the table has no decision yet: decide first" };
+      if (!active(t).length) return { ok: false, code: "NOBODY", message: "nobody sits at the table" };
+      enterNext(t); advance(t); save(t); wake(t);
+      return { ok: true, t };
+    },
+    decide({ table, option, text }) {
+      const t = findTable(table); if (!isOpen(t)) return notFound();
+      const id = option ? String(option).trim().toUpperCase() : "";
+      if (id && !t.options.some((o) => o.id === id)) return { ok: false, code: "BAD_OPTION" };
+      if (!id && !clip(text, 8000)) return { ok: false, code: "EMPTY_DECISION" };
+      recordDecision(t, { by: "owner", option: id || null, text });
+      if (t.phase === "decide") { t.decided = true; t.pendingOwner = null; }
+      advance(t); save(t); wake(t);
+      return { ok: true, t };
+    },
+    member({ table, member, status }) {
+      const t = findTable(table); if (!isOpen(t)) return notFound();
+      const m = byHandle(t, normSwarmRole(member));
+      if (!m || m.status === "left") return { ok: false, code: "NO_MEMBER" };
+      if (status !== "away" && status !== "active") return { ok: false, code: "BAD_STATUS" };
+      m.status = status; if (status === "away") m.ready = null;
+      sys(t, status === "away" ? tr(`The owner marked @${m.handle} away: the table does not wait for this seat; another chat can take it over.`, `Владелец отметил @${m.handle} как отошедшего: стол не ждёт это место; его может занять другой чат.`) : tr(`@${m.handle} is back.`, `@${m.handle} вернулся.`), "info");
+      advance(t); save(t); wake(t);
+      return { ok: true, t };
+    },
+    pause({ table, paused }) {
+      const t = findTable(table); if (!isOpen(t)) return notFound();
+      t.paused = !!paused;
+      sys(t, t.paused ? tr("The owner paused the table.", "Владелец поставил стол на паузу.") : tr("The owner resumed the table.", "Владелец снял стол с паузы."), "info");
+      if (!t.paused) advance(t);
+      save(t); wake(t);
+      return { ok: true, t };
+    },
+    close({ table, text }) {
+      const t = findTable(table); if (!isOpen(t)) return notFound();
+      closeTable(t, "owner", text);
+      return { ok: true, t };
+    },
+    // A closed table opened again, with a new version of its task when the owner changed it in the same dialog.
+    reopen({ table, text, task, attachments, expectedTaskRev }) {
+      const t = findTable(table);
+      if (!t) return { ok: false, status: 404, code: "TABLE_NOT_FOUND", message: "no such table" };
+      if (isOpen(t)) return { ok: false, status: 409, code: "NOT_CLOSED", message: "the table is open" };
+      // The version the owner saw is checked even when the task stays as it is.
+      const rev = Number(t.taskRev) || 1;
+      if (expectedTaskRev !== undefined && expectedTaskRev !== null && expectedTaskRev !== "" && Number(expectedTaskRev) !== rev) {
+        return { ok: false, status: 409, code: "REV_CONFLICT", taskRev: rev, message: tr(`the task changed meanwhile: it is v${rev} now.`, `задача уже изменилась: сейчас v${rev}.`) };
+      }
+      let p = null;
+      if ((task !== undefined && task !== null) || (attachments !== undefined && attachments !== null)) {
+        p = prepareRevision(t, { task, attachments, expectedTaskRev });
+        if (!p.ok && p.code !== "NOTHING_CHANGED") return p;
+        if (!p.ok) p = null;
+      }
+      const moved = p ? moveIncoming(t, p.plan.adds) : { ok: true, done: [] };
+      if (!moved.ok) return moved;
+      // One write for both: a failed write leaves the table closed with its old task, and the files where they were.
+      const snap = structuredClone(t);
+      if (p) applyRevision(t, p);
+      const ev = reopenTable(t, text);
+      if (!save(t)) { restoreTable(t, snap); undoMove(moved.done); return saveFailedResult(); }
+      wake(t);
+      if (p) auditRevision(t);
+      onAudit?.(ev);
+      return { ok: true, t };
+    },
+    // The owner's task of an open table changes: the same phase, votes and parts; every member hears of it once.
+    task({ table, task, attachments, note, phase, expectedTaskRev }) {
+      const t = findTable(table);
+      if (!t) return { ok: false, status: 404, code: "TABLE_NOT_FOUND", message: "no such table" };
+      if (!isOpen(t)) return { ok: false, status: 409, code: "NOT_OPEN", message: tr("the table is closed: reopen it with the new task.", "стол закрыт: открой его заново с новой задачей.") };
+      if (phase !== undefined && phase !== null && phase !== "" && phase !== "keep") return { ok: false, status: 400, code: "BAD_PHASE", message: 'only phase "keep" is supported' };
+      const r = reviseTask(t, { task, attachments, note, expectedTaskRev });
+      if (!r.ok) return r;
+      wake(t);
+      return { ok: true, t };
+    },
+  };
+
+  return {
+    join, takeover, leave, idea, post, vote, ready, taskOp, note, checkpoint, read, wait,
+    nextStep, waitingFor, stateBlock, recent, fmtPost, header, account, cardFor, needsWait, memberFor, checkWriteAllowed, summary, stateFor, joinPrompt,
+    seatOf, findTable, isOpen, owner, ago, inbox, attachmentOf, history: pastTables, saveFailed: (t) => !!t && unsaved.has(t.id),
+  };
+}
+
+function registerCollabTools({ reg, z, collabHub, sessionRef, textResult, errResult }) {
+  // The seat key is the swarm's: token + agent name, or the MCP session for an unnamed chat. The write guard in reg
+  // computes the same key, so a subtask's files are writable by exactly the member who took it.
+  function seatKey(extra) {
+    return memberSeatKey(extra?.caller || sessionRef?.caller || {}, extra?.explicitAgent, sessionRef?.sessionId || extra?.sessionId);
+  }
+
+  reg(
+    "collab",
+    {
+      title: "Collaboration table (beta, opt-in)",
+      description:
+        "BETA, OFF BY DEFAULT. Collaboration table: several AI chats solve ONE task as equals, with no coordinator — they share the tasks they were given, write ideas blind, discuss, vote, split the work into subtasks and review each other. " +
+        "Call it ONLY when the user's message asks for collaboration mode (e.g. «Режим совместной работы», «совместная работа, стол #K7Q», 'collaboration mode, table #K7Q'); never in ordinary tasks and never on your own initiative. " +
+        "First call: collab({ action: 'join', brief: '<the task the user gave you in this chat, word for word>', table: '<code, only if the user gave one>', model: '<your model, only if you are sure>', expected: <number of chats, only if the user said it> }). " +
+        "The table's state lives on the server, not in your context: every answer ends with `next:` — do exactly that step, and when it says wait, call wait at once without writing a reply. Pass the same `agent` name in every call. " +
+        "After a lost context call join again: you get your seat and role card back. If the table works on another task than yours, call leave and stop. " +
+        "Two kinds of table: «joint solution» (ideas, discussion, vote, plan, then work with reviews) and «split work» (you split the task into parts yourselves and each does a part their own way, with no votes and no reviews). In both, stay in touch: table messages for you also come in the answers of every other ZeroIDE tool (💬 [TABLE]) — answer questions at once and report your progress.",
+      inputSchema: {
+        action: z.enum(["join", "read", "post", "idea", "vote", "ready", "task", "note", "checkpoint", "wait", "leave", "takeover"]),
+        table: z.string().optional().describe("Table code from the user (e.g. K7Q4) or id. Omit when the user gave none."),
+        brief: z.string().optional().describe("join: the task the user gave you in this chat, word for word, with the role if one was given."),
+        model: z.string().optional().describe("join: your model name, only if you are sure of it."),
+        expected: z.number().optional().describe("join: how many chats will sit at the table, only if the user said so."),
+        newTable: z.boolean().optional().describe("join: open a new table instead of joining an open one."),
+        title: z.string().optional().describe("join: short title when you open a new table."),
+        mode: z.enum(["solve", "split"]).optional().describe("join with newTable: «solve» — joint solution (default), «split» — split work, each member does a part of their own. Only if the user named the mode."),
+        type: z.enum(["critique", "question", "answer", "proposal", "agree", "result", "blocker", "info", "summary"]).optional().describe("post: kind of message."),
+        text: z.string().optional(),
+        to: z.string().optional().describe("post: member handle, without @; omit for everyone. task handoff: who takes the subtask."),
+        replyTo: z.number().optional().describe("post: number of the post you answer."),
+        choice: z.array(z.string()).optional().describe("vote: option ids, best first (e.g. [\"I2\", \"P1\", \"I1\"])."),
+        op: z.enum(["add", "claim", "update", "submit", "review", "release", "drop", "handoff", "comment"]).optional().describe("task: what to do with a subtask. handoff — pass your subtask to `to`, or take over one whose holder went quiet; comment — a note on any subtask that does not touch its restore point."),
+        id: z.string().optional().describe("task: subtask id (T1, T2, …)."),
+        detail: z.string().optional().describe("task add: what exactly to do."),
+        files: z.array(z.string()).optional().describe("task add: files or folders the subtask changes; they are held for the member who takes it."),
+        deps: z.array(z.string()).optional().describe("task add: subtasks that must be done first."),
+        claim: z.boolean().optional().describe("task add: take the new subtask (your part) yourself at once."),
+        verdict: z.enum(["approve", "changes"]).optional().describe("task review."),
+        key: z.string().optional().describe("note: name of a shared note (empty text deletes it)."),
+        member: z.string().optional().describe("takeover: handle of the seat to take over."),
+        since: z.number().optional().describe("read: posts after this number."),
+        full: z.boolean().optional().describe("read: the whole state (owner's task, all decisions and notes), your own posts and the briefs of everyone; without it read shows what is new."),
+        post: z.number().optional().describe("read: one post in full, by its number (long posts are cut elsewhere)."),
+        attachment: z.string().optional().describe("read: an attachment of the owner's task by its id (A1, A2…): a picture comes back as an image, a text file as text; a path attachment (a file or folder on this PC) gives just its path, to open with your own tools."),
+        ocr: z.boolean().optional().describe("read with attachment: recognize just this image's text locally on Windows instead of returning image data. Use only when the text is needed; never say you saw the image if you only read its OCR text."),
+        wait: z.boolean().optional().describe("idea / post / vote / ready / task / note / checkpoint: after the action, wait for news in the same call when the table has nothing else for you — one call instead of two."),
+        ready: z.boolean().optional().describe("post: you have said everything in this phase, so the post also counts as ready."),
+        tasks: z.array(z.object({ title: z.string(), detail: z.string().optional(), files: z.array(z.string()).optional(), deps: z.array(z.string()).optional(), claim: z.boolean().optional() })).optional().describe("task add: several subtasks in one call; deps may name an earlier item of this list as \"#1\", \"#2\"…"),
+        early: z.boolean().optional().describe("task claim: take a subtask whose dependencies are not done yet and work on it now; it is handed in once they are done."),
+        requestId: z.string().optional().describe("a unique id of this call: repeating it after a lost connection returns the first answer and does nothing twice."),
+        waitTimeoutMs: z.number().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async (args, extra) => {
+      let reqHeld = "";
+      try {
+        const seat = seatKey(extra);
+        const name = String(extra?.explicitAgent || extra?.agentSlot?.agentName || "agent").trim();
+        // requestId: a call repeated after a lost connection gets the first answer back and changes nothing.
+        const reqKey = args.requestId && !["wait", "read"].includes(args.action) ? seat + "\u0000" + String(args.requestId).slice(0, 120) : "";
+        if (reqKey && COLLAB_REPLIES.has(reqKey)) {
+          const prev = COLLAB_REPLIES.get(reqKey);
+          if (prev.pending) {
+            // The first call is done with its action and still waits for news: the repeat changes nothing.
+            const s0 = collabHub.memberFor(seat);
+            return textResult(tr("The first call with this requestId is still running (it waits for news): nothing was done twice.", "Первый вызов с этим requestId ещё выполняется (ждёт новостей): второй раз ничего не сделано.") + (s0 ? "\nnext: " + collabHub.nextStep(s0.t, s0.m) : ""));
+          }
+          return textResult(prev.text + "\n" + tr("(A repeat of an accepted call: nothing was done twice.)", "(Повтор принятого вызова: второй раз ничего не сделано.)"));
+        }
+        // The id is reserved before the action, so a repeat that comes while this call still waits does nothing twice.
+        if (reqKey) { COLLAB_REPLIES.set(reqKey, { pending: true, text: "" }); reqHeld = reqKey; }
+        let argsText = "";
+        try { argsText = JSON.stringify(args) || ""; } catch {}
+        const out = (lines, isError = false) => {
+          const text = lines.filter((l) => l !== null && l !== undefined && l !== false).join("\n");
+          collabHub.account(seat, { kind: "collab", inText: argsText, outText: text });
+          if (reqKey) {
+            if (isError) COLLAB_REPLIES.delete(reqKey); // a refused call did nothing: the same id may be tried again
+            else COLLAB_REPLIES.set(reqKey, { pending: false, text });
+            if (COLLAB_REPLIES.size > 400) COLLAB_REPLIES.delete(COLLAB_REPLIES.keys().next().value);
+          }
+          return textResult(text, isError);
+        };
+        const next = (r) => "next: " + collabHub.nextStep(r.t, r.m);
+        // A held wait tells a client that asked for progress that it is alive, so the client does not time out.
+        const progressToken = extra?._meta?.progressToken;
+        let progressN = 0;
+        const onProgress = progressToken !== undefined && progressToken !== null && typeof extra?.sendNotification === "function"
+          ? () => {
+              const p = extra.sendNotification({ method: "notifications/progress", params: { progressToken, progress: ++progressN, message: tr("waiting at the table", "жду за столом") } });
+              if (p && typeof p.catch === "function") p.catch(() => {});
+            }
+          : null;
+        const waitLines = (w) => {
+          if (w.outcome === "keepalive") return [tr("Nothing new yet.", "Пока ничего нового.") + " " + next(w)];
+          if (w.outcome === "idle_long") {
+            return [
+              tr("The table has been quiet for a long time.", "За столом давно тихо."),
+              collabHub.header(w.t),
+              tr(`next: Tell the user in your chat in one line whom the table is waiting for (${collabHub.waitingFor(w.t).join(", ") || "—"}) and end your turn. When the user says to continue, call collab({ action: "wait" }).`, `next: Напиши пользователю в чате одной строкой, кого ждёт стол (${collabHub.waitingFor(w.t).join(", ") || "—"}), и закончи ход. Когда пользователь скажет продолжать, вызови collab({ action: "wait" }).`),
+            ];
+          }
+          return [
+            (w.outcome === "closed" ? tr("The table is closed.", "Стол закрыт.") : tr(`New at the table (${w.events.length}):`, `Новое за столом (${w.events.length}):`)),
+            ...w.events.map((p) => collabHub.fmtPost(p)),
+            ...collabHub.stateBlock(w.t, w.m, { compact: true }),
+            next(w),
+          ];
+        };
+        // An action with wait: true goes on waiting in the same call when the member has nothing else to do.
+        const ok = async (r, first) => {
+          if (!r.ok) return out([r.message], true);
+          if (args.wait && collabHub.needsWait(r.t, r.m)) {
+            const w = await collabHub.wait({ seat, signal: extra?.signal, onProgress });
+            if (!w.ok) return out([first, w.message]);
+            return out([first, ...waitLines(w)]);
+          }
+          return out([first, collabHub.header(r.t), next(r)]);
+        };
+        switch (args.action) {
+          case "join": {
+            const r = collabHub.join({ seat, agentName: name, brief: args.brief, model: args.model, expected: args.expected, table: args.table, newTable: args.newTable, title: args.title, mode: args.mode });
+            if (!r.ok && r.code === "CHOOSE_TABLE") {
+              return out([
+                tr("Several tables could be yours, or the open one started a while ago. Open tables:", "Твоим может быть один из открытых столов или открытый стол начался давно. Открытые столы:"),
+                ...r.candidates.map((t) => {
+                  const firstBrief = Object.values(t.members).map((m) => m.brief).find(Boolean) || t.task || "";
+                  return `- table: "${t.code}" «${t.title}» · ${collabPhaseName(t.phase)} · ${tr("members", "участников")}: ${Object.keys(t.members).length} · ${collabHub.ago(t.createdAt)} · ${tr("task", "задача")}: ${String(firstBrief).slice(0, 300)}`;
+                }),
+                tr('next: if one of them works on your task, call collab({ action: "join", table: "<code>", brief }); if none does, call collab({ action: "join", newTable: true, brief }).', 'next: если один из них занят твоей задачей, вызови collab({ action: "join", table: "<код>", brief }); если ни один, вызови collab({ action: "join", newTable: true, brief }).'),
+              ]);
+            }
+            if (!r.ok) return out([r.message], true);
+            return out([
+              r.rejoined
+                ? tr(`OK: you are back at your seat @${r.m.handle}.`, `OK: ты снова на своём месте @${r.m.handle}.`)
+                : r.inherited
+                  ? tr(`OK: you sit at the table as @${r.m.handle}, in the seat of a retired member of the earlier round: its parts and restore point are yours now.`, `OK: ты за столом как @${r.m.handle} — на месте выбывшего участника прошлого раунда: его части и точка восстановления теперь твои.`)
+                  : tr(`OK: you sit at the table as @${r.m.handle}.`, `OK: ты за столом как @${r.m.handle}.`) + (r.late ? " " + tr("The table started before you: catch up from the state below.", "Стол начал без тебя: догони по состоянию ниже.") : ""),
+              ...(r.t.reopenedAt ? [tr("The owner reopened this table to finish the work. What the earlier members did is below: parts, notes, the earlier summary and the recent posts (collab read with full: true gives the whole feed). Agree what is left before you start.", "Владелец открыл этот стол заново, чтобы доделать работу. Что сделал прежний состав — ниже: части, заметки, итог прошлого раунда и последние сообщения (collab read с full: true даёт всю ленту). Договоритесь, что осталось, прежде чем начинать.")] : []),
+              ...collabHub.stateBlock(r.t, r.m, { briefs: true, roleCard: !!(r.rejoined || r.inherited) }),
+              ...(r.late || r.rejoined || r.inherited || r.t.reopenedAt ? [tr("Recent posts:", "Последние сообщения:"), ...collabHub.recent(r.t, r.m)] : []),
+              r.t.scenario === "split"
+                ? tr("Mode «split work»: you split the task into parts yourselves and each does a part their own way — no votes, no reviews. The key is to stay in touch: answer questions at once, report progress, agree on the joints.", "Режим «Раздельная работа»: вы сами делите задачу на части, и каждый делает свою часть по-своему — без голосований и ревью. Главное — быть на связи: сразу отвечать на вопросы, сообщать о ходе работы, договариваться о стыках.")
+                : tr("Mode «joint solution»: ideas, discussion and a vote choose the solution, then you split the work and review each other. Stay in touch the whole time.", "Режим «Общее решение»: идеи, обсуждение и голосование выбирают решение, затем вы делите работу и проверяете друг друга. Всё время будьте на связи."),
+              tr("Table messages for you also come in the answers of every other ZeroIDE tool, marked 💬 [TABLE].", "Сообщения стола для тебя приходят и в ответах всех остальных инструментов ZeroIDE, с пометкой 💬 [СТОЛ]."),
+              tr("To save steps: add wait: true to idea / post / vote / ready / task — the call then also waits for news; post with ready: true means you said everything; task add takes a whole plan at once as tasks: [...]. The table keeps your task card in the tray: task_status and user_message are not needed while you sit here.", "Чтобы экономить шаги: добавляй wait: true к idea / post / vote / ready / task — вызов тогда сам дождётся новостей; post с ready: true — ты сказал всё; task add принимает весь план сразу: tasks: [...]. Карточку задачи в трее ведёт стол: task_status и user_message, пока ты за столом, не нужны."),
+              tr("Rules: one task per table; the same `agent` name in every call; the table's state lives on the server, so after a lost context call join again; if this table works on another task than yours, call leave and stop.", "Правила: за столом одна задача; одно и то же имя `agent` в каждом вызове; состояние стола хранится на сервере, поэтому после потери контекста снова вызови join; если стол занят не твоей задачей, вызови leave и остановись."),
+              next(r),
+            ]);
+          }
+          case "takeover": {
+            const r = collabHub.takeover({ seat, agentName: name, member: args.member, table: args.table });
+            if (!r.ok) return out([r.message], true);
+            return out([
+              tr(`OK: you took over the seat @${r.m.handle}.`, `OK: ты занял место @${r.m.handle}.`),
+              ...collabHub.stateBlock(r.t, r.m, { briefs: true, roleCard: true }),
+              tr("Recent posts:", "Последние сообщения:"),
+              ...collabHub.recent(r.t, r.m),
+              next(r),
+            ]);
+          }
+          case "read": {
+            if (args.ocr && !args.attachment?.trim()) {
+              return out([tr("[OCR_NEEDS_ATTACHMENT] Specify an image attachment, for example A1.", "[OCR_NEEDS_ATTACHMENT] Укажите вложение с изображением, например A1.")], true);
+            }
+            if (args.attachment?.trim()) {
+              const r = collabHub.attachmentOf({ seat, id: args.attachment });
+              if (!r.ok) return out([r.message], true);
+              if (r.a.kind === "path") {
+                // Only a pointer the owner gave: nothing is opened, checked or granted here.
+                if (args.ocr) return out([tr(`[OCR_PATH] ${r.a.id} is a path, not a copy: open the file with your own tools (read_image, read_file).`, `[OCR_PATH] ${r.a.id} — это путь, а не копия: открой файл своими инструментами (read_image, read_file).`), next(r)], true);
+                const kind = r.a.dir ? tr("folder", "папка") : tr("file", "файл");
+                return out([`${r.a.id} ${kind}: ${r.a.path}`, tr("Only a path: ZeroIDE does not copy, open or check it, and it gives you no new rights. Open it with your own tools (list_directory, read_file, search_files, read_image) as your permissions allow; if you cannot, tell the owner.", "Это только путь: ZeroIDE его не копирует, не открывает и не проверяет, новых прав он не даёт. Открывай его своими инструментами (list_directory, read_file, search_files, read_image) в рамках своих прав; если не получается — скажи владельцу."), next(r)]);
+              }
+              if (args.ocr) {
+                const recognized = await collabAttachmentOcr(r.file);
+                const still = collabHub.attachmentOf({ seat, id: args.attachment });
+                if (!still.ok) return out([still.message], true);
+                if (still.t.id !== r.t.id) return out([tr("[ATTACHMENT_GONE] The table changed while reading the attachment.", "[ATTACHMENT_GONE] Стол сменился во время чтения вложения.")], true);
+                if (recognized.error) return out([recognized.error, next(still)], true);
+                const label = `${r.a.id} ${r.a.name} · ${tr("OCR text only (not the image)", "Только распознанный текст (не изображение)")}`;
+                const body = recognized.text ? ["--- OCR ---", recognized.text, "--- END OCR ---"]
+                  : [tr("[OCR_NO_TEXT] No text was recognized.", "[OCR_NO_TEXT] Текст не распознан.")];
+                if (recognized.truncated) body.push(tr("OCR text was shortened to 3000 characters.", "Распознанный текст сокращён до 3000 знаков."));
+                return out([label, ...body, next(still)]);
+              }
+              const c = await collabAttachmentContent(r.a, r.file);
+              if (!c.image) return out([...c.lines, next(r)], !!c.error);
+              const request = `collab({ action: "read", attachment: ${JSON.stringify(r.a.id)}, ocr: true })`;
+              const hint = tr(`If the image is not visible and you need its text: ${request}. Tell the owner if you only read OCR.`,
+                `Если картинка не видна и нужен её текст: ${request}. Скажи владельцу, если прочитал только распознанный текст.`);
+              const text = [...c.lines, hint, next(r)].join("\n");
+              collabHub.account(seat, { kind: "collab", inText: argsText, outText: text });
+              return { content: [{ type: "text", text }, { type: "image", data: c.image.data, mimeType: c.image.mime }] };
+            }
+            const r = collabHub.read({ seat, since: args.since, full: args.full, post: args.post });
+            if (!r.ok) return out([r.message], true);
+            if (r.one) return out([collabHub.fmtPost(r.posts[0], 100000), next(r)]);
+            return out([
+              ...collabHub.stateBlock(r.t, r.m, { briefs: !!args.full, roleCard: true, compact: !args.full, history: !!args.full }),
+              r.posts.length ? tr(`Posts (${r.posts.length}):`, `Сообщения (${r.posts.length}):`) : tr("No new posts.", "Новых сообщений нет."),
+              ...r.posts.map((p) => collabHub.fmtPost(p, args.full ? 100000 : 3000)),
+              next(r),
+            ]);
+          }
+          case "post":
+            return ok(
+              collabHub.post({ seat, type: args.type, text: args.text, to: args.to, replyTo: args.replyTo, ready: args.ready }),
+              tr("OK: posted.", "OK: опубликовано.") + (args.ready ? " " + tr("You are also ready in this phase.", "И ты готов в этой фазе.") : ""),
+            );
+          case "idea": {
+            const r = collabHub.idea({ seat, text: args.text });
+            if (!r.ok) return out([r.message], true);
+            return ok(r, (r.hidden ? tr("OK: your idea is handed in. Nobody sees it until everyone has written.", "OK: идея сдана. Её никто не увидит, пока не напишут все.") : tr("OK: your idea is posted and is an option for the vote.", "OK: идея опубликована и стала вариантом для голосования.")) + (r.cut ? " " + tr("The text was cut to the limit.", "Текст обрезан по лимиту.") : ""));
+          }
+          case "vote": return ok(collabHub.vote({ seat, choice: args.choice }), tr("OK: your vote is in. Votes stay hidden until everyone has voted.", "OK: голос принят. Голоса скрыты, пока не проголосуют все."));
+          case "ready": return ok(collabHub.ready({ seat }), tr("OK: you are ready.", "OK: ты готов."));
+          case "task": {
+            const r = collabHub.taskOp({
+              seat, op: args.op, id: args.id, title: args.title, detail: args.detail, files: args.files, deps: args.deps,
+              text: args.text, verdict: args.verdict, claim: args.claim, tasks: args.tasks, early: args.early, to: args.to,
+            });
+            if (r.ok && r.claimFail) return out([tr(`OK: ${r.task.id} is added, but not taken: `, `OK: ${r.task.id} добавлена, но не взята: `) + r.claimFail.message, collabHub.header(r.t), next(r)]);
+            const first = !r.ok ? "" : r.tasks && r.tasks.length > 1
+              ? tr(`OK: added ${r.tasks.map((x) => x.id).join(", ")}.`, `OK: добавлены ${r.tasks.map((x) => x.id).join(", ")}.`)
+              : r.task ? `OK: ${r.task.id} — ${collabTaskStatus(r.task.status)}${r.task.early ? tr(" (taken early)", " (взята заранее)") : ""}${args.op === "handoff" ? " · @" + r.task.owner : ""}.` : "OK";
+            return ok(r, first);
+          }
+          case "note": return ok(collabHub.note({ seat, key: args.key, text: args.text }), args.text ? tr("OK: the note is saved for the whole table.", "OK: заметка сохранена для всего стола.") : tr("OK: the note is deleted.", "OK: заметка удалена."));
+          case "checkpoint": return ok(collabHub.checkpoint({ seat, text: args.text }), tr("OK: checkpoint saved. A chat that takes your seat starts from it.", "OK: точка восстановления сохранена. Чат, который займёт твоё место, начнёт с неё."));
+          case "leave": {
+            const r = collabHub.leave({ seat, text: args.text });
+            if (!r.ok) return out([r.message], true);
+            return out([tr("OK: you left the table. Continue in your chat as the user asked, without collab.", "OK: ты вышел из-за стола. Продолжай в своём чате так, как просил пользователь, без collab.")]);
+          }
+          case "wait": {
+            const w = await collabHub.wait({ seat, timeoutMs: args.waitTimeoutMs, signal: extra?.signal, onProgress });
+            if (!w.ok) return out([w.message], true);
+            return out(waitLines(w));
+          }
+          default:
+            return out([tr("Unknown collab action.", "Неизвестное действие collab.")], true);
+        }
+      } catch (e) {
+        if (reqHeld && COLLAB_REPLIES.get(reqHeld)?.pending) COLLAB_REPLIES.delete(reqHeld);
+        return errResult(e);
+      }
+    }
+  );
+}
+
+function registerSwarmBoardTools({ reg, z, tr, swarmHub, textResult, errResult, sessionRef, onActorKey }) {
+  // An unnamed chat is its MCP session from the very first call. The old key switched from a
+  // caller-wide value to the session after the first call, so a worker that joined on its first
+  // call fell out of the swarm, and every unnamed chat on one token shared a seat.
   function resolveStableActorKey(extra, explicitRole) {
-    const callerObj = extra?.caller || sessionRef?.caller || {};
-    const callerKey = String(callerObj.tokenId || callerObj.sub || callerObj.label || "local").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 24) || "local";
-    const rawExplicit = String(explicitRole || extra?.explicitAgent || "").trim();
-    const normExp = rawExplicit.toLowerCase().replace(/^@+/, "").replace(/[^a-z0-9а-яё_-]+/gi, "-").replace(/^-+|-+$/g, "").slice(0, 48);
-    if (normExp && normExp !== "default") {
-      return "actor_" + callerKey + "_" + normExp;
-    }
-    // An unnamed chat is its MCP session from the very first call. The old key switched from a
-    // caller-wide value to the session after the first call, so a worker that joined on its first
-    // call fell out of the swarm, and every unnamed chat on one token shared a seat.
-    const sid = String(sessionRef?.sessionId || extra?.sessionId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 36);
-    if (sid) {
-      return "sess_" + sid;
-    }
-    return "actor_" + callerKey + "_stateless";
+    return memberSeatKey(extra?.caller || sessionRef?.caller || {}, explicitRole || extra?.explicitAgent, sessionRef?.sessionId || extra?.sessionId);
   }
   // swarm_consult checks the same seat key, so a coordinator keeps its rights on clients that
   // open a new MCP session for every call (ClickUp and similar).
@@ -991,8 +2901,7 @@ const AUDIT_MAX_BYTES = 5 * 1024 * 1024; // lowered from 20 MB on 15.08 — at 2
 const AUDIT_MAX_GENERATIONS = 5;
 const NUDGE_THRESHOLD = 15; // mutating calls without journal_entry, after which we add a reminder
 const MUTATING_TOOLS = new Set(["run_command", "write_file", "edit_file", "file_ops"]);
-const READ_TOOLS = new Set(["read_file", "read_image", "system_info", "list_directory", "search_files", "job_status", "job_output", "audit_log", "journal_log", "user_message", "task_status", "agent_message", "await_owner", "swarm_board"]);
-const WRITE_TOOLS = new Set(["write_file", "edit_file", "file_ops", "journal_entry"]);
+const READ_TOOLS = new Set(["read_file", "read_image", "system_info", "list_directory", "search_files", "job_status", "job_output", "audit_log", "journal_log", "user_message", "task_status", "agent_message", "await_owner", "swarm_board", "collab"]);
 const EXEC_TOOLS = new Set(["run_command"]);
 const FILE_TOOLS = new Set(["read_file", "read_image", "list_directory", "search_files", "write_file", "edit_file", "file_ops"]);
 // Tools whose target path is written to (self-protection checks them as writes).
@@ -1040,6 +2949,28 @@ function fileSha(fullPath) {
   }
 }
 
+// Writes the whole file through a temp file and a rename, so a crash never leaves half a file behind.
+function writeFileAtomic(file, text, options = "utf8") {
+  const tmp = file + ".tmp-" + process.pid;
+  fs.writeFileSync(tmp, text, options);
+  fs.renameSync(tmp, file);
+}
+
+function writeJsonAtomic(file, value) {
+  writeFileAtomic(file, JSON.stringify(value, null, 2));
+}
+
+// A file an agent writes gets a hidden temp file next to it with a random suffix, then the rename.
+function writeUserFileAtomic(fullPath, text) {
+  const tmp = path.join(path.dirname(fullPath), "." + path.basename(fullPath) + ".tmp-" + crypto.randomUUID().slice(0, 8));
+  fs.writeFileSync(tmp, text, "utf8");
+  fs.renameSync(tmp, fullPath);
+}
+
+function changeIdLine(id) {
+  return "change_id: " + id + tr("  (the owner can undo it in Settings → Changes)", "  (владелец может откатить в Настройки → «Изменения»)");
+}
+
 function ts() {
   return new Date().toISOString();
 }
@@ -1056,6 +2987,8 @@ const SECRET_PATTERNS = [
   /([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)[A-Z0-9_]*\s*=\s*)(['"]?)([^\s'"&]+)\2/g,
   // PEM private key blocks
   /(-----BEGIN [A-Z ]*PRIVATE KEY-----)[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----)/g,
+  // ZeroIDE bearer tokens and OAuth codes/refresh tokens (current zide* and legacy ap*)
+  /(?<![A-Za-z0-9_])(?:zide[cr]?|ap[wcr])_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
 ];
 
 function redactSecrets(text) {
@@ -1068,6 +3001,7 @@ function redactSecrets(text) {
     SECRET_PATTERNS[3],
     (_m, begin, end) => begin + "\n***REDACTED***\n" + end
   );
+  out = out.replace(SECRET_PATTERNS[4], "***REDACTED***");
   return out;
 }
 
@@ -1589,7 +3523,7 @@ function nodeSearchFiles({ query, root, include, regex, ignoreCase, contextLines
   };
   const searchOne = (abs) => {
     // Never surface ZeroIDE's own credentials through search results.
-    if (selfProtection(abs, "read") === "secret") return;
+    if (["secret", "collab"].includes(selfProtection(abs, "read"))) return;
     let buf;
     try { buf = fs.readFileSync(abs); } catch { return; }
     const text = decodeText(buf);
@@ -1678,6 +3612,7 @@ const PAGE_CHECK_COMMAND_RE = /web-check\.mjs|--headless|--remote-debugging|play
 // How long a tip about the helper, or a look at a page, stays fresh for one agent.
 const PAGE_TIP_EVERY_MS = 2 * 3600000;
 const ALLOW_SELF_ACCESS = process.env.MCP_ALLOW_SELF_ACCESS === "1";
+const collabHub = createCollabHub({ logDir: LOG_DIR, resolvePath, canonicalLoose, insideDir, onAudit: (ev) => { try { audit(ev); } catch {} } });
 const swarmHub = createSwarmHub({
   logDir: LOG_DIR,
   resolvePath,
@@ -1733,7 +3668,9 @@ function selfProtectTables() {
   const stateFiles = new Set([PERMISSIONS_FILE].map(canonicalLoose));
   const stateDirs = [LOG_DIR, HISTORY_DIR].map(canonicalLoose);
   if (INSTALL_ROOT) stateDirs.push(canonicalLoose(INSTALL_ROOT));
-  selfProtectCache = { secrets, stateFiles, stateDirs, root: INSTALL_ROOT ? canonicalLoose(INSTALL_ROOT) : null };
+  // The collaboration tables' files hold blind ideas and hidden votes: members read the table only through collab.
+  const collabDir = canonicalLoose(path.join(LOG_DIR, "collab"));
+  selfProtectCache = { secrets, stateFiles, stateDirs, root: INSTALL_ROOT ? canonicalLoose(INSTALL_ROOT) : null, collabDir };
   return selfProtectCache;
 }
 // null = fine; "secret" = neither read nor write; "state" = read-only for agents.
@@ -1743,13 +3680,16 @@ function selfProtection(fullPath, intent) {
   const c = canonicalLoose(fullPath);
   if (t.secrets.has(c)) return "secret";
   if (t.root && insideDir(t.root, c) && /^(tunnel_key.*|.*\.(token|key|pem))$/i.test(path.basename(c))) return "secret";
+  if (t.collabDir && (c === t.collabDir || insideDir(t.collabDir, c))) return "collab";
   if (intent === "write" && (t.stateFiles.has(c) || t.stateDirs.some((d) => insideDir(d, c)))) return "state";
   return null;
 }
 function protectedPathResult(tool, fullPath, kind) {
   return textResult(
     [
-      kind === "secret"
+      kind === "collab"
+        ? tr("DENIED [PROTECTED_PATH]: this is a collaboration table's own file: it holds blind ideas and hidden votes. Read the table only through collab (action read, read post: N).", "ОТКАЗ [PROTECTED_PATH]: это собственный файл стола совместной работы: в нём слепые идеи и скрытые голоса. Читай стол только через collab (action read, read post: N).")
+        : kind === "secret"
         ? tr("DENIED [PROTECTED_PATH]: this file holds ZeroIDE MCP credentials (tokens, control secret). Agents never get them through MCP tools.", "ОТКАЗ [PROTECTED_PATH]: в этом файле лежат учётные данные ZeroIDE MCP (токены, секрет управления). Агенты не получают их через инструменты MCP.")
         : tr("DENIED [PROTECTED_PATH]: this is ZeroIDE MCP's own configuration, journal, history or program folder. Agents cannot change it through MCP tools; the owner changes settings in the tray.", "ОТКАЗ [PROTECTED_PATH]: это собственная конфигурация, журнал, история или папка программы ZeroIDE MCP. Агент не может менять её через инструменты MCP; настройки меняет владелец в трее."),
       "tool: " + tool,
@@ -1769,89 +3709,41 @@ const RISK_ORDER = { low: 0, medium: 1, high: 2, critical: 3 };
 const riskAtLeast = (level, min) => (RISK_ORDER[level] ?? 0) >= (RISK_ORDER[min] ?? 99);
 const riskRule = (level, group, code, en, ru) => ({ level, group, code, en, ru });
 const TRAY_CONTROL_RE = new RegExp("(127[.]0[.]0[.]1|localhost)[ ]*:[ ]*" + TRAY_CONTROL_PORT + "(?![0-9])", "i");
-const COMMAND_RISK_RULES = [
-  [/simulate-click|X-ZeroIDE-Control|tray-config\.json|\btokens\.json\b|\boauth\.json\b|ZeroIDE-MCP[\\/]+server[\\/]+config\.env/i,
-    riskRule("critical", "self", "zeroide_self", "Touches ZeroIDE MCP's own secrets or approval channel.", "Затрагивает секреты или канал подтверждений самого ZeroIDE MCP.")],
-  [/\b(Remove-Item|Clear-Content|Set-Content|Out-File|Move-Item|Rename-Item|del|erase)\b[^\n]*?(audit\.jsonl|journal\.jsonl|permissions\.json|ZeroIDE-MCP[\\/]+(logs|history|server)\b)/i,
-    riskRule("high", "self", "zeroide_tamper", "Changes ZeroIDE MCP's own journals, history or permissions.", "Меняет журналы, историю или права самого ZeroIDE MCP.")],
-  [/\b(Format-Volume|Clear-Disk|Initialize-Disk|diskpart|cipher(\.exe)?\s+\/w|format(\.com)?\s+[a-z]:)/i,
-    riskRule("critical", "disk", "disk_wipe", "Can erase a whole disk or partition.", "Может стереть целый диск или раздел.")],
-  [/\b(vssadmin(\.exe)?\s+delete|wbadmin(\.exe)?\s+delete|shadowcopy\s+delete|bcdedit)/i,
-    riskRule("critical", "backup", "backup_wipe", "Deletes restore points or changes how Windows boots.", "Удаляет точки восстановления или меняет загрузку Windows.")],
-  [/(Set-MpPreference\b[^\n]*-Disable|Add-MpPreference\b[^\n]*-Exclusion|advfirewall\s+set\s+[^\n]*state\s+off|Set-NetFirewallProfile\b[^\n]*-Enabled\s+(\$?false|0)|\bsc(\.exe)?\s+(stop|config|delete)\s+WinDefend)/i,
-    riskRule("critical", "defense", "defense_off", "Weakens Windows protection (Defender or firewall).", "Ослабляет защиту Windows (Defender или брандмауэр).")],
-  [/\b(mimikatz|sekurlsa|lsass|reg(\.exe)?\s+save\s+hklm\\+(sam|system|security)|vaultcmd|cmdkey(\.exe)?\s+\/list)\b/i,
-    riskRule("critical", "creds", "credential_dump", "Looks like an attempt to extract saved passwords or credentials.", "Похоже на попытку извлечь сохранённые пароли или учётные данные.")],
-  [/\b(GetAsyncKeyState|SetWindowsHookEx|GetKeyboardState)\b/i,
-    riskRule("critical", "spy", "keylogger", "Can record keystrokes.", "Может записывать нажатия клавиш.")],
-  [/(Invoke-WebRequest|\biwr\b|\bcurl\b|\bwget\b|Invoke-RestMethod|\birm\b|DownloadString|DownloadFile|Net\.WebClient|Start-BitsTransfer)[\s\S]*(\|\s*(iex|Invoke-Expression|powershell|pwsh|cmd)\b|\biex\b|Invoke-Expression)|(\biex\b|Invoke-Expression)[\s\S]*(DownloadString|Invoke-WebRequest|\biwr\b|Invoke-RestMethod|\birm\b)/i,
-    riskRule("critical", "net", "download_exec", "Downloads code from the internet and runs it right away.", "Скачивает код из интернета и сразу запускает его.")],
-  [/(localgroup\s+(administrators|администраторы)\b[^\n]*\/add|Add-LocalGroupMember\b[^\n]*(Administrators|Администраторы))/i,
-    riskRule("critical", "accounts", "admin_grant", "Gives an account administrator rights.", "Выдаёт учётной записи права администратора.")],
-  [/\b(Remove-Item|rm|ri|del|erase|rd|rmdir)\b[^\n|;&]*?(\s-r(ecurse)?\b|\s\/s\b|\s-rf\b)/i,
-    riskRule("high", "delete", "delete_recursive", "Deletes folders together with everything inside.", "Удаляет папки вместе со всем содержимым.")],
-  [/\b(Remove-Item|rm|ri|del|erase)\b[^\n|;&]*?(\s-Force\b|\s\/[fq]\b)/i,
-    riskRule("high", "delete", "delete_force", "Force-deletes files, including hidden and read-only ones.", "Принудительно удаляет файлы, включая скрытые и защищённые от записи.")],
-  [/\b(Remove-Item|ri|rm|del|erase|rd|rmdir)\b/i,
-    riskRule("medium", "delete", "delete", "Deletes files or folders.", "Удаляет файлы или папки.")],
-  [/\bgit\s+(push\b[^\n]*(\s--force\b|\s-f\b|\s--mirror\b|\s--delete\b)|reset\s+--hard|clean\s+-[a-z]*[fdx]|checkout\s+--\s|branch\s+-D\b|filter-branch|reflog\s+expire)/i,
-    riskRule("high", "git", "git_destructive", "Can permanently discard Git history or uncommitted work.", "Может безвозвратно стереть историю Git или незакоммиченные изменения.")],
-  [/\bgit\s+push\b/i,
-    riskRule("medium", "git", "git_push", "Publishes commits to a remote repository.", "Публикует коммиты во внешний репозиторий.")],
-  [/(reg(\.exe)?\s+(add|delete|import|restore|load)\b[^\n]*(HKLM|HKEY_LOCAL_MACHINE)|(Set-ItemProperty|New-ItemProperty|Remove-ItemProperty|New-Item|Remove-Item)\b[^\n|;]*(HKLM:|HKEY_LOCAL_MACHINE))/i,
-    riskRule("high", "registry", "registry_system", "Changes system-wide registry settings.", "Меняет системные параметры реестра.")],
-  [/(reg(\.exe)?\s+(add|delete|import|restore|load)\b|(Set-ItemProperty|New-ItemProperty|Remove-ItemProperty)\b[^\n|;]*HK(CU|LM|CR|U))/i,
-    riskRule("medium", "registry", "registry_user", "Changes registry settings.", "Меняет параметры реестра.")],
-  [/(CurrentVersion\\+Run(Once)?\b|Start Menu\\+Programs\\+Startup|shell:startup|\\Winlogon\b|Image File Execution Options)/i,
-    riskRule("high", "persist", "autorun", "Makes something start automatically with Windows.", "Добавляет автозапуск вместе с Windows.")],
-  [/(schtasks(\.exe)?\s+\/create|Register-ScheduledTask|New-ScheduledTask)/i,
-    riskRule("high", "persist", "scheduled_task", "Creates a scheduled task that runs later, possibly repeatedly.", "Создаёт задачу планировщика, которая запустится позже, возможно многократно.")],
-  [/(New-Service|\bsc(\.exe)?\s+(create|config|delete)\b|Set-Service\b|Stop-Service\b|Remove-Service\b)/i,
-    riskRule("high", "service", "service_change", "Creates, stops or reconfigures a Windows service.", "Создаёт, останавливает или перенастраивает службу Windows.")],
-  [/(Stop-Computer|Restart-Computer|\bshutdown(\.exe)?\b|\blogoff(\.exe)?\b|SetSuspendState|LockWorkStation)/i,
-    riskRule("high", "power", "power", "Shuts down, restarts, locks or logs off the PC.", "Выключает, перезагружает, блокирует ПК или завершает сеанс.")],
-  [/(-Verb\s+RunAs\b|\brunas(\.exe)?\s)/i,
-    riskRule("high", "elevate", "elevation", "Asks Windows for administrator rights.", "Запрашивает у Windows права администратора.")],
-  [/Set-ExecutionPolicy\b(?![^\n]*-Scope\s+Process)/i,
-    riskRule("high", "policy", "execution_policy", "Changes the PowerShell script execution policy.", "Меняет политику запуска сценариев PowerShell.")],
-  [/\s-e(nc|ncodedcommand)?\s+[A-Za-z0-9+\/=]{16,}/i,
-    riskRule("high", "obfuscation", "encoded_command", "Runs an encoded command whose text cannot be reviewed here.", "Запускает закодированную команду: её текст здесь не прочитать.")],
-  [/(net(\.exe)?\s+user\b[^\n]*\/(add|delete)|New-LocalUser|Remove-LocalUser|Set-LocalUser|Disable-LocalUser)/i,
-    riskRule("high", "accounts", "accounts", "Creates or changes Windows user accounts.", "Создаёт или меняет учётные записи Windows.")],
-  [/drivers[\\/]+etc[\\/]+hosts\b/i,
-    riskRule("high", "network", "hosts_file", "Touches the hosts file, which can redirect websites.", "Затрагивает файл hosts, через который можно подменять сайты.")],
-  [/(New-NetFirewallRule|Set-NetFirewallRule|netsh(\.exe)?\s+(advfirewall|firewall)\s+(add|set)\b)/i,
-    riskRule("high", "network", "firewall_rule", "Changes firewall rules.", "Меняет правила брандмауэра.")],
-  [/(Enable-PSRemoting|\bwinrm\s|WSMan:|fDenyTSConnections|OpenSSH\.Server|Start-Service\s+sshd)/i,
-    riskRule("high", "remote", "remote_access", "Turns on remote access to this PC.", "Включает удалённый доступ к этому ПК.")],
-  [/(\btakeown(\.exe)?\b|\bicacls(\.exe)?\b[^\n]*\/(grant|setowner|reset)|Set-Acl\b)/i,
-    riskRule("high", "acl", "permissions_change", "Changes file ownership or access rights.", "Меняет владельца файлов или права доступа к ним.")],
-  [/(wevtutil(\.exe)?\s+cl\b|Clear-EventLog|Remove-EventLog|Clear-History)/i,
-    riskRule("high", "traces", "clear_logs", "Clears Windows event logs or command history.", "Очищает журналы событий Windows или историю команд.")],
-  [/([\\/]\.ssh[\\/]|\bid_(rsa|ed25519|ecdsa|dsa)\b|Login Data|[\\/]Cookies\b|Local State|\.kdbx\b|wallet\.dat|\.aws[\\/]credentials|\.kube[\\/]config|\.git-credentials|\.docker[\\/]config\.json|Microsoft[\\/](Credentials|Protect)\b|Telegram Desktop[\\/]tdata)/i,
-    riskRule("high", "secrets", "secret_files", "Accesses stored keys, passwords or browser data.", "Обращается к ключам, паролям или данным браузера.")],
-  [/(CopyFromScreen|\bBitBlt\b|PrintWindow)/i,
-    riskRule("high", "spy", "screen_capture", "Captures the screen without the screenshot approval card.", "Делает снимок экрана в обход карточки подтверждения скриншота.")],
-  [/(Stop-Process|taskkill(\.exe)?|\bkill\s)[^\n]*\b(explorer|svchost|winlogon|csrss|lsass|wininit|services|smss|dwm)\b/i,
-    riskRule("high", "process", "process_system", "Stops critical Windows processes.", "Останавливает важные процессы Windows.")],
-  [/(Stop-Process|taskkill(\.exe)?|\bkill\s)/i,
-    riskRule("medium", "process", "process_kill", "Stops running programs.", "Останавливает запущенные программы.")],
-  [/((Invoke-WebRequest|Invoke-RestMethod|\biwr\b|\birm\b)\b[^\n|;]*-Method\s+(Post|Put|Patch)|\bcurl(\.exe)?\b[^\n|;]*(\s-d\b|--data|\s-F\b|--form|--upload-file|\s-T\b)|Send-MailMessage|\b(scp|sftp|ftp)(\.exe)?\s)/i,
-    riskRule("medium", "net", "upload", "Sends data from this PC over the network.", "Отправляет данные с этого ПК по сети.")],
-  [/(Invoke-WebRequest|\biwr\b|\bcurl(\.exe)?\s|\bwget\s|Invoke-RestMethod|\birm\b|Start-BitsTransfer|DownloadFile|DownloadString)/i,
-    riskRule("low", "net", "download", "Downloads data from the internet.", "Скачивает данные из интернета.")],
-  [/(winget(\.exe)?\s+(install|upgrade|uninstall)|choco(\.exe)?\s+(install|upgrade|uninstall)|scoop\s+install|msiexec|Install-Module|Install-Package|Add-AppxPackage|npm(\.cmd)?\s+(i|install)\s[^\n]*(-g\b|--global)|pip3?(\.exe)?\s+install|Enable-WindowsOptionalFeature|\bdism(\.exe)?\s)/i,
-    riskRule("medium", "install", "install", "Installs, updates or removes software.", "Устанавливает, обновляет или удаляет программы.")],
-  [/(Get-Clipboard|Set-Clipboard|\bclip(\.exe)?\b|Clipboard\]::)/i,
-    riskRule("medium", "privacy", "clipboard", "Reads or changes the clipboard.", "Читает или меняет буфер обмена.")],
-  [/(\[Environment\]::SetEnvironmentVariable\([^\n)]*(Machine|User)|\bsetx(\.exe)?\s)/i,
-    riskRule("medium", "env", "env_permanent", "Permanently changes environment variables.", "Навсегда меняет переменные среды.")],
-  [/(\biex\b|Invoke-Expression|\[System\.Reflection\.Assembly\]::Load|Add-Type\b[^\n]*DllImport)/i,
-    riskRule("medium", "dynamic", "dynamic_code", "Runs code generated on the fly.", "Выполняет код, собранный на лету.")],
-];
+// The rules themselves are data in risk-rules.json next to this file: per rule a regular
+// expression, a level and the sentence for the approval card. They can be reviewed without
+// reading the server, and this script no longer carries a long list of password-store paths
+// and attack-tool names, which antivirus heuristics can mistake for a password stealer.
+// A missing or broken file stops the server (fail closed): without its rules an "allow" rule
+// would let a high-risk call through silently.
+const RISK_RULES_FILE = path.join(SERVER_DIR, "risk-rules.json");
+function loadRiskRules(file) {
+  let data;
+  try { data = JSON.parse(fs.readFileSync(file, "utf8")); }
+  catch (e) { throw new Error("cannot read " + file + ": " + e.message); }
+  const compile = (r, where) => {
+    if (!r || typeof r.pattern !== "string" || !r.pattern) throw new Error(where + " has no pattern");
+    try { return new RegExp(r.pattern, typeof r.flags === "string" ? r.flags : ""); }
+    catch (e) { throw new Error(where + ": " + e.message); }
+  };
+  if (!Array.isArray(data?.command) || !data.command.length) throw new Error(file + " has no command rules");
+  const command = data.command.map((r, i) => {
+    const where = "command rule " + (r?.code || "#" + (i + 1));
+    if (!r || !Object.hasOwn(RISK_ORDER, r.level)) throw new Error(where + " has an unknown level: " + r?.level);
+    for (const k of ["group", "code", "en", "ru"]) if (typeof r[k] !== "string" || !r[k]) throw new Error(where + " has no " + k);
+    return [compile(r, where), riskRule(r.level, r.group, r.code, r.en, r.ru)];
+  });
+  return { command, sensitiveRead: compile(data.sensitiveRead, "sensitiveRead") };
+}
+let RISK_RULES;
+try { RISK_RULES = loadRiskRules(RISK_RULES_FILE); }
+catch (e) {
+  console.error("FATAL: risk rules not loaded, the server does not start without them: " + e.message);
+  process.exit(1);
+}
+const COMMAND_RISK_RULES = RISK_RULES.command;
 // A delete aimed at a drive root, the Windows folder or a whole user profile.
 const ROOTISH_DELETE = /\b(Remove-Item|rm|ri|del|erase|rd|rmdir)\b[^\n|;&]*?(\s|['"=])([A-Za-z]:\\?|[A-Za-z]:\\(Windows|Users|Program Files( \(x86\))?|ProgramData)(\\[^\\\s'"]+)?|\$env:(USERPROFILE|HOMEPATH|SystemRoot|windir|ProgramFiles|ProgramData|APPDATA|LOCALAPPDATA)|~)[\\\/]?\*?(?=['"]?(\s|$|;|\|))/i;
-const SENSITIVE_READ = /([\\/]\.ssh[\\/](id_[^\\/]*|[^\\/]*_key|config)$|[\\/](Login Data|Cookies|Web Data|Local State)$|\.kdbx$|wallet\.dat$|[\\/]\.aws[\\/]credentials$|[\\/]\.kube[\\/]config$|[\\/]\.git-credentials$|[\\/]\.docker[\\/]config\.json$|[\\/]Microsoft[\\/](Credentials|Protect)[\\/]|Telegram Desktop[\\/]tdata)/i;
+const SENSITIVE_READ = RISK_RULES.sensitiveRead;
 
 function assessWritePath(fullPath) {
   const out = [];
@@ -2123,9 +4015,7 @@ function pruneHistory() {
       const lines = fs.readFileSync(HISTORY_INDEX, "utf8").split("\n").filter(Boolean);
       const kept = lines.filter((l) => { try { return Date.parse(JSON.parse(l).ts) >= cutoff; } catch { return false; } });
       if (kept.length < lines.length) {
-        const tmp = HISTORY_INDEX + ".tmp-" + process.pid;
-        fs.writeFileSync(tmp, kept.join("\n") + (kept.length ? "\n" : ""), "utf8");
-        fs.renameSync(tmp, HISTORY_INDEX);
+        writeFileAtomic(HISTORY_INDEX, kept.join("\n") + (kept.length ? "\n" : ""));
       }
     }
   } catch {}
@@ -2241,6 +4131,104 @@ function psConvertImage(fullPath, maxSize, fmt) {
   });
 }
 
+// An attachment of a collaboration table's task, for collab read: a picture as an MCP image (downscaled like
+// read_image), a text file as text, any other file by name, type and size only.
+const COLLAB_TEXT_EXT = /\.(txt|md|markdown|log|csv|tsv|json|jsonc|xml|ya?ml|ini|cfg|conf|toml|html?|css|s[ac]ss|less|js|mjs|cjs|jsx|ts|tsx|py|cs|java|kt|go|rs|rb|php|sh|ps1|psm1|bat|cmd|sql|c|h|cpp|hpp|lua|swift|vue|svelte|diff|patch)$/i;
+async function collabAttachmentContent(a, file) {
+  const head = [`${a.id} ${a.name} · ${a.mime} · ${fmtBytes(a.size)}${a.w && a.h ? ` · ${a.w}×${a.h}` : ""}`];
+  let buf;
+  try { buf = fs.readFileSync(file); } catch { return { lines: [tr("ERROR: the attachment could not be read.", "ERROR: вложение не удалось прочитать.")], error: true }; }
+  const info = sniffImage(buf);
+  if (info) {
+    const max = 1600;
+    const fits = info.width > 0 && info.height > 0 && Math.max(info.width, info.height) <= max;
+    if (["png", "jpeg", "gif", "webp"].includes(info.type) && buf.length <= IMAGE_PASSTHROUGH_BYTES && (fits || info.type === "webp")) {
+      return { lines: head, image: { data: buf.toString("base64"), mime: info.mime } };
+    }
+    if (IS_WIN && info.type !== "webp") {
+      const target = info.type === "jpeg" ? "jpeg" : "png";
+      let r = await psConvertImage(file, max, target);
+      if (r.ok && target === "png" && r.base64.length > 4 * 1024 * 1024) r = await psConvertImage(file, max, "jpeg");
+      if (r.ok) return { lines: [head[0] + ` → ${r.w}×${r.h}`], image: { data: r.base64, mime: r.mime } };
+      return { lines: [...head, tr("ERROR: the picture could not be converted (a damaged or unsupported file).", "ERROR: картинку не удалось преобразовать (файл повреждён или не поддерживается).")], error: true };
+    }
+    return { lines: [...head, tr("The picture is too large to send here; ask the owner for a smaller one.", "Картинка слишком большая, чтобы отправить её здесь; попроси владельца прислать поменьше.")], error: true };
+  }
+  const textLike = /^text\//i.test(a.mime) || /(json|xml|yaml|javascript|csv|markdown)/i.test(a.mime) || COLLAB_TEXT_EXT.test(a.name);
+  if (textLike && !buf.subarray(0, Math.min(buf.length, 8192)).includes(0)) {
+    const cut = buf.length > COLLAB_ATTACH_TEXT_BYTES;
+    let text = buf.subarray(0, COLLAB_ATTACH_TEXT_BYTES).toString("utf8");
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+    return { lines: [...head, "--- " + tr("content", "содержимое") + (cut ? tr(` (the first ${fmtBytes(COLLAB_ATTACH_TEXT_BYTES)})`, ` (первые ${fmtBytes(COLLAB_ATTACH_TEXT_BYTES)})`) : "") + " ---", text] };
+  }
+  return { lines: [...head, tr("This kind of file is not shown here: only pictures and text files are. Ask the owner what you need from it.", "Такой файл здесь не показывается: только картинки и текстовые файлы. Спроси владельца, что из него нужно.")] };
+}
+
+// OCR is an explicit read of an already-authorized attachment, not part of upload, join, or ordinary image reads.
+// Use Windows' on-device engine, with the path passed as data and no copy, network call, or stored transcript.
+const COLLAB_OCR_SCRIPT = Buffer.from([
+  "$ErrorActionPreference = 'Stop'",
+  "Add-Type -AssemblyName System.Runtime.WindowsRuntime",
+  "$null = [Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]",
+  "$null = [Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]",
+  "$null = [Windows.Media.Ocr.OcrEngine,Windows.Media.Ocr,ContentType=WindowsRuntime]",
+  "$asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1",
+  "function Await($op, [Type]$type) { ($asTask.MakeGenericMethod($type).Invoke($null, @($op))).GetAwaiter().GetResult() }",
+  "$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()",
+  "if ($null -eq $engine) { [Console]::Out.Write('nolang'); return }",
+  "$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:ZIDE_OCR_IMAGE)) ([Windows.Storage.StorageFile])",
+  "$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])",
+  "try {",
+  "  $d = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])",
+  "  $max = [Windows.Media.Ocr.OcrEngine]::MaxImageDimension",
+  "  if ($d.PixelWidth -gt $max -or $d.PixelHeight -gt $max -or ([long]$d.PixelWidth * [long]$d.PixelHeight) -gt 48000000) { [Console]::Out.Write('big'); return }",
+  "  $bmp = Await ($d.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])",
+  "  try {",
+  "    if ($bmp.BitmapPixelFormat -ne [Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8 -and $bmp.BitmapPixelFormat -ne [Windows.Graphics.Imaging.BitmapPixelFormat]::Gray8) {",
+  "      $converted = [Windows.Graphics.Imaging.SoftwareBitmap]::Convert($bmp, [Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8)",
+  "      $bmp.Dispose(); $bmp = $converted",
+  "    }",
+  "    $r = Await ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])",
+  "    $text = (@($r.Lines | ForEach-Object { $_.Text }) -join [string][char]10).Trim()",
+  "    $cut = $text.Length -gt 3000",
+  "    if ($cut) { $n = 3000; if ([char]::IsHighSurrogate($text[2999])) { $n-- }; $text = $text.Substring(0, $n) }",
+  "    [Console]::Out.Write('ok|' + [int]$cut + '|' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($text)))",
+  "  } finally { $bmp.Dispose() }",
+  "} finally { $stream.Dispose() }",
+].join("\n"), "utf16le").toString("base64");
+let collabOcrWorkers = 0;
+async function collabAttachmentOcr(file) {
+  const fail = (code, en, ru) => ({ error: `[${code}] ${tr(en, ru)}` });
+  const tooBig = () => fail("OCR_TOO_LARGE", "Choose a smaller image for OCR.", "Для распознавания выберите картинку поменьше.");
+  try {
+    const fd = fs.openSync(file, "r");
+    try {
+      if (fs.fstatSync(fd).size > COLLAB_ATTACH_BYTES) return tooBig();
+      const buf = Buffer.alloc(32);
+      if (!sniffImage(buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, 0)))) return fail("OCR_NOT_IMAGE", "OCR requires a supported image attachment.", "Для распознавания нужно вложение с поддерживаемой картинкой.");
+    } finally { fs.closeSync(fd); }
+  } catch { return fail("ATTACHMENT_GONE", "Could not read the attachment.", "Вложение не удалось прочитать."); }
+  const unavailable = () => fail("OCR_UNAVAILABLE", "Local Windows OCR is unavailable. Use a client that shows the image.", "Локальное распознавание Windows недоступно. Откройте картинку в клиенте с поддержкой изображений.");
+  if (!IS_WIN) return unavailable();
+  if (collabOcrWorkers >= 2) return fail("OCR_BUSY", "OCR is busy; try again shortly.", "Распознавание занято. Повторите чуть позже.");
+  collabOcrWorkers++;
+  try {
+    const ps = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const result = await new Promise((resolve) => {
+      execFile(ps, ["-NoProfile", "-NonInteractive", "-EncodedCommand", COLLAB_OCR_SCRIPT], {
+        windowsHide: true, timeout: 7000, maxBuffer: 32 * 1024,
+        env: { ...process.env, ZIDE_OCR_IMAGE: file },
+      }, (error, stdout) => resolve(error ? null : stdout.trim()));
+    });
+    if (result === "big") return tooBig();
+    if (result === "nolang" || result === null) return unavailable();
+    const match = /^ok\|([01])\|([A-Za-z0-9+/=]*)$/.exec(result);
+    if (!match) return unavailable();
+    return { text: Buffer.from(match[2], "base64").toString("utf8"), truncated: match[1] === "1" };
+  } catch { return unavailable(); }
+  finally { collabOcrWorkers--; }
+}
+
 // ---- System info ------------------------------------------------------------------
 let systemInfoCache = null;
 function runProbe(file, args, useShell) {
@@ -2277,7 +4265,12 @@ async function collectSystemFacts() {
   try { win = JSON.parse(winOut || "{}"); } catch {}
   const tools = toolOut
     .filter(([, v]) => v)
-    .map(([name, v]) => [name, name === "dotnet" ? v.split(/\r?\n/).map((l) => l.split(" ")[0]).filter(Boolean).join(", ") : v.split(/\r?\n/)[0].replace(/^(git version|go version|docker version|python|java version|openjdk version|rustc)\s*/i, "").replace(/"/g, "").trim()]);
+    .map(([name, v]) => [
+      name,
+      name === "dotnet"
+        ? v.split(/\r?\n/).map((l) => l.split(" ")[0]).filter(Boolean).join(", ")
+        : v.split(/\r?\n/)[0].replace(/^(git version|go version|docker version|python|java version|openjdk version|rustc)\s*/i, "").replace(/"/g, "").trim(),
+    ]);
   const disks = [];
   if (IS_WIN && typeof fs.statfsSync === "function") {
     for (const letter of "CDEFGHIJKLMNOPQRSTUVWXYZ") {
@@ -2325,7 +4318,7 @@ function resolveOpenTarget(raw, extra) {
     if (!chk.ok) return { error: tr("the path is outside the allowed folder", "путь вне разрешённой папки") };
     full = chk.resolved;
   }
-  if (selfProtection(full, "read") === "secret") return { error: tr("protected ZeroIDE file", "защищённый файл ZeroIDE") };
+  if (["secret", "collab"].includes(selfProtection(full, "read"))) return { error: tr("protected ZeroIDE file", "защищённый файл ZeroIDE") };
   let st;
   try { st = fs.statSync(full); } catch { return { error: tr("path not found", "путь не найден") }; }
   const isDir = st.isDirectory();
@@ -2356,6 +4349,7 @@ const DEFAULT_PERMISSIONS = {
     file_ops: { mode: "ask" },
     run_command: { mode: "ask" },
     swarm_board: { mode: "deny" }, // beta: off until the owner turns the swarm on
+    collab: { mode: "deny" }, // beta: off until the owner turns collaboration mode on (docs/COLLAB_MODE.md)
   },
   // v0.5: what the risk assessment may change. askAtOrAbove turns an "allow" rule into
   // a prompt for calls at that level; grantsNeverCover keeps tool-wide temporary grants
@@ -2388,9 +4382,7 @@ function loadPermissions() {
   try {
     if (!fs.existsSync(PERMISSIONS_FILE)) {
       fs.mkdirSync(path.dirname(PERMISSIONS_FILE), { recursive: true });
-      const tmp = PERMISSIONS_FILE + ".tmp-" + process.pid;
-      fs.writeFileSync(tmp, JSON.stringify(DEFAULT_PERMISSIONS, null, 2), "utf8");
-      fs.renameSync(tmp, PERMISSIONS_FILE);
+      writeJsonAtomic(PERMISSIONS_FILE, DEFAULT_PERMISSIONS);
     }
     const st = fs.statSync(PERMISSIONS_FILE);
     if (cachedPermissions && st.mtimeMs === cachedPermissionsMtimeMs) {
@@ -2420,9 +4412,7 @@ function loadTokens() {
   try {
     if (!fs.existsSync(TOKENS_FILE)) {
       fs.mkdirSync(path.dirname(TOKENS_FILE), { recursive: true });
-      const tmp = TOKENS_FILE + ".tmp-" + process.pid;
-      fs.writeFileSync(tmp, JSON.stringify({ version: 1, tokens: [] }, null, 2), "utf8");
-      fs.renameSync(tmp, TOKENS_FILE);
+      writeJsonAtomic(TOKENS_FILE, { version: 1, tokens: [] });
     }
     const st = fs.statSync(TOKENS_FILE);
     if (cachedTokens && st.mtimeMs === cachedTokensMtimeMs) return cachedTokens;
@@ -2438,9 +4428,7 @@ function loadTokens() {
 
 function saveTokens(reg) {
   try {
-    const tmp = TOKENS_FILE + ".tmp-" + process.pid;
-    fs.writeFileSync(tmp, JSON.stringify(reg, null, 2), "utf8");
-    fs.renameSync(tmp, TOKENS_FILE);
+    writeJsonAtomic(TOKENS_FILE, reg);
     cachedTokens = reg;
     try { cachedTokensMtimeMs = fs.statSync(TOKENS_FILE).mtimeMs; } catch {}
   } catch {}
@@ -2585,7 +4573,7 @@ function effectiveConfinement(perms, caller) {
 // Canonicalizes a requested path against the confinement root and verifies
 // containment. Returns { ok: true, resolved } or { ok: false }.
 function confineTargetPath(rootCanon, rawPath) {
-  let p = rawPath == null || rawPath === "" ? rootCanon : String(rawPath);
+  const p = rawPath == null || rawPath === "" ? rootCanon : String(rawPath);
   if (p.startsWith("\\\\") || p.startsWith("//")) return { ok: false }; // UNC
   const afterDrive = /^[a-zA-Z]:/.test(p) ? p.slice(2) : p;
   if (afterDrive.includes(":")) return { ok: false }; // ADS / stray colon
@@ -2633,9 +4621,7 @@ function loadOAuth() {
   try {
     if (!fs.existsSync(OAUTH_FILE)) {
       fs.mkdirSync(path.dirname(OAUTH_FILE), { recursive: true });
-      const tmp = OAUTH_FILE + ".tmp-" + process.pid;
-      fs.writeFileSync(tmp, JSON.stringify({ version: 1, clients: [], families: [] }, null, 2), "utf8");
-      fs.renameSync(tmp, OAUTH_FILE);
+      writeJsonAtomic(OAUTH_FILE, { version: 1, clients: [], families: [] });
     }
     const st = fs.statSync(OAUTH_FILE);
     if (cachedOAuth && st.mtimeMs === cachedOAuthMtimeMs) return cachedOAuth;
@@ -2654,9 +4640,7 @@ function loadOAuth() {
 
 function saveOAuth(store) {
   try {
-    const tmp = OAUTH_FILE + ".tmp-" + process.pid;
-    fs.writeFileSync(tmp, JSON.stringify(store, null, 2), "utf8");
-    fs.renameSync(tmp, OAUTH_FILE);
+    writeJsonAtomic(OAUTH_FILE, store);
     cachedOAuth = store;
     try { cachedOAuthMtimeMs = fs.statSync(OAUTH_FILE).mtimeMs; } catch {}
   } catch {}
@@ -2704,7 +4688,7 @@ function pruneOAuthState() {
 }
 
 function issueAccessEntry({ label, scope, clientId, familyId, ttlSec }) {
-  const plain = genSecret("apw_", 24);
+  const plain = genSecret("zide_", 24);
   const entry = {
     id: "tok_" + crypto.randomBytes(4).toString("hex"),
     label,
@@ -2764,7 +4748,7 @@ function matchesRedFlags(command, redFlagsCfg) {
   for (const rawPat of patterns) {
     try {
       let pat = String(rawPat);
-      let flags = "i";
+      const flags = "i";
       if (pat.startsWith("(?i)")) pat = pat.slice(4);
       const re = new RegExp(pat, flags);
       if (re.test(command)) return true;
@@ -2836,11 +4820,12 @@ const TOOL_TITLES_RU = {
   user_message: tr("Agent message", "Сообщение агента"),
   task_status: tr("Task status", "Статус задачи"),
   agent_message: tr("Agent messenger", "Мессенджер агентов"),
-  await_owner: tr("Standby for owner (5 min)", "Ожидание владельца (5 мин)"),
+  await_owner: tr("Standby for owner", "Ожидание владельца"),
   read_image: tr("View image", "Просмотр изображения"),
   file_ops: tr("File operation", "Операция с файлами"),
   system_info: tr("System info", "Сведения о системе"),
   swarm_board: tr("Agent swarm board (beta)", "Доска роя агентов (бета)"),
+  collab: tr("Collaboration table (beta)", "Стол совместной работы (бета)"),
 };
 
 function buildApprovalSummary(tool, cleanArgs) {
@@ -3011,7 +4996,7 @@ function resolveAgentSlot(sessionRef, explicitAgent) {
   if (explicitClean) {
     sessionRef.agentName = explicitClean;
   }
-  let agentName =
+  const agentName =
     explicitClean ||
     sessionRef?.agentName ||
     lastAgentByCaller.get(callerKey) ||
@@ -3449,7 +5434,7 @@ async function handleTaskStatus(args, extra) {
     agentId: slot.agentId,
   });
   audit({ tool: "task_status", agent: slot.agentName, agentId: slot.agentId, title, status: slot.taskState, ok: res.ok });
-  let replyText = !res.ok
+  const replyText = !res.ok
     ? tr("Task status NOT shown: the tray app is unreachable (" + (res.error || "HTTP " + res.status) + ").", "Статус задачи НЕ показан: приложение в трее недоступно (" + (res.error || "HTTP " + res.status) + ").")
     : title === ""
       ? tr("Task status cleared for agent " + slot.agentName + ".", "Статус задачи очищен для агента " + slot.agentName + ".")
@@ -3479,13 +5464,24 @@ async function handleTaskStatus(args, extra) {
 }
 
 const STANDBY_PULSE_MS = 45000; // 45s per pulse (< 60s cloud proxy timeout)
+// No artificial cap: the agent holds the line for as long as it asked. One year is
+// only a sanity bound against NaN/Infinity, not a product limit.
+const STANDBY_MAX_MINUTES = 365 * 24 * 60;
+
+function standbyLabel(minutes, ru) {
+  const m = Number(minutes) || 5;
+  if (m >= 60 * 24 && m % (60 * 24) === 0) return ru ? `${m / 1440} сут` : `${m / 1440} d`;
+  if (m >= 60 && m % 60 === 0) return ru ? `${m / 60} ч` : `${m / 60} h`;
+  if (m >= 1) return ru ? `${Math.round(m)} мин` : `${Math.round(m)} min`;
+  return ru ? `${Math.round(m * 60)} с` : `${Math.round(m * 60)} s`;
+}
 
 async function handleAwaitOwner(args, extra) {
   const caller = extra?.caller || LEGACY_CALLER;
   const slot = extra?.agentSlot || resolveAgentSlot({ caller }, args.agent);
   const summary = String(args.summary || "").trim().slice(0, 500);
   const continueStandby = Boolean(args.continueStandby);
-  const waitMinutes = Math.min(Math.max(Number(args.waitMinutes) || 5, 0.1), 30);
+  const waitMinutes = Math.min(Math.max(Number(args.waitMinutes) || 5, 0.1), STANDBY_MAX_MINUTES);
   if ((extra?.mode || "ask") === "deny") {
     // await_owner takes the custom (bypass) path, so the Tools switch is enforced here.
     audit({ tool: "await_owner", agent: slot.agentName, ok: false, reason: "TOOL_DENIED_BY_MODE" });
@@ -3500,6 +5496,7 @@ async function handleAwaitOwner(args, extra) {
 
   if (!continueStandby || !slot.standbyUntilMs || slot.standbyUntilMs <= Date.now()) {
     slot.standbyUntilMs = Date.now() + Math.round(waitMinutes * 60 * 1000);
+    slot.standbyMinutes = waitMinutes;
     slot.standbyReleased = false;
     if (slot.title) {
       slot.taskState = "done";
@@ -3577,8 +5574,8 @@ async function handleAwaitOwner(args, extra) {
           `2. Обнови task_status({ agent: "${slot.agentName}", status: "running", title: "...", current: "..." }) и сразу выполни поручение.`
         ),
         tr(
-          `3. When finished, mark task_status({ status: "done", ... }) and call await_owner again for another 5-minute standby window.`,
-          `3. Когда закончишь, отметь task_status({ status: "done", ... }) и снова вызови await_owner для 5-минутного ожидания.`
+          `3. When finished, mark task_status({ status: "done", ... }) and call await_owner again (same waitMinutes: ${standbyLabel(slot.standbyMinutes, false)}).`,
+          `3. Когда закончишь, отметь task_status({ status: "done", ... }) и снова вызови await_owner (тот же waitMinutes: ${standbyLabel(slot.standbyMinutes, true)}).`
         ),
       ].join("\n")
     );
@@ -3609,8 +5606,8 @@ async function handleAwaitOwner(args, extra) {
         "STANDBY_TIMEOUT_COMPLETED",
         "status: timeout_completed",
         tr(
-          "message: The 5-minute standby window has elapsed with no new messages from the PC owner. You may now write your final response in chat and disconnect.",
-          "message: 5-минутное окно ожидания истекло, новых сообщений от владельца ПК не поступило. Теперь можешь написать финальный ответ в чате и завершить работу."
+          `message: The ${standbyLabel(slot.standbyMinutes, false)} standby window has elapsed with no new messages from the PC owner. You may now write your final response in chat and disconnect.`,
+          `message: Окно ожидания (${standbyLabel(slot.standbyMinutes, true)}) истекло, новых сообщений от владельца ПК не поступило. Теперь можешь написать финальный ответ в чате и завершить работу.`
         ),
       ].join("\n")
     );
@@ -3625,8 +5622,8 @@ async function handleAwaitOwner(args, extra) {
       "status: waiting_for_owner",
       "remaining_seconds: " + remainingSec,
       tr(
-        `next_action: Still holding the 5-minute standby connection (${remainingSec}s remaining). Immediately call await_owner({ agent: "${slot.agentName}", continueStandby: true }) with NO chat output in between to keep listening for the owner.`,
-        `next_action: Продолжаем удерживать 5-минутную связь (${remainingSec} с осталось). Немедленно вызови await_owner({ agent: "${slot.agentName}", continueStandby: true }) без лишнего текста, чтобы продолжить слушать трей.`
+        `next_action: Still holding the ${standbyLabel(slot.standbyMinutes, false)} standby connection (${remainingSec}s remaining). Immediately call await_owner({ agent: "${slot.agentName}", continueStandby: true }) with NO chat output in between to keep listening for the owner.`,
+        `next_action: Продолжаем удерживать связь (${standbyLabel(slot.standbyMinutes, true)}, осталось ${remainingSec} с). Немедленно вызови await_owner({ agent: "${slot.agentName}", continueStandby: true }) без лишнего текста, чтобы продолжить слушать трей.`
       ),
     ].join("\n")
   );
@@ -3939,6 +5936,7 @@ const SERVER_INSTRUCTIONS = [
   "- ZeroIDE protects itself: its config.env, tokens, OAuth and tray state files are not readable or writable by agents, and the tray control channel is off-limits. Do not try to work around it; ask the owner instead.",
   "- Risk: commands and file operations are scored (low/medium/high/critical). High-risk calls may wait for the owner even if the tool is normally allowed; critical ones (formatting disks, wiping system folders, disabling protection) always need a fresh click. Explain why in `note`.",
   "- When a result is ready to look at (a built page, a report, a folder), pass `open` to user_message: the owner gets an 'Open' button in the tray instead of hunting for the path.",
+  "- COLLABORATION TABLE (`collab`, beta, off by default): only when the user's message asks for collaboration mode («Режим совместной работы», «совместная работа, стол #K7Q4», 'collaboration mode'). Then the first call is collab join with the task the user gave you, word for word; after that do exactly what each `next:` says. Never call it on your own initiative, never together with swarm_board.",
   "- SOLO BY DEFAULT (`swarm_board` is a BETA, OPT-IN ONLY tool and stays off until the PC owner turns on Subagents (beta) in the tray): Every chat session works independently in its own isolated namespace. NEVER call `swarm_board` unless the user explicitly asks you to create a swarm or join an existing task/orchestrator!",
 ].join("\n");
 
@@ -4012,6 +6010,20 @@ function recordToolEvent(tool, args, note, initialStatus = "running") {
   return ev;
 }
 
+// The one-line summary a tool call that bypasses the generic gate leaves in the tray's activity feed.
+function bypassFeedSummary(name, args) {
+  switch (name) {
+    case "task_status": return String(args.title || "");
+    case "user_message": return String(args.text || "");
+    case "await_owner": return String(args.summary || "standby 5m");
+    case "agent_message": return String(args.text || args.action || "");
+    case "collab":
+    case "swarm_board":
+      return String(args.action || "") + (args.op ? " " + args.op : "") + (args.text ? ": " + String(args.text).slice(0, 120) : "");
+    default: return "screenshot";
+  }
+}
+
 function makeServer(ctx) {
   const server = new McpServer({ name: "zeroide-mcp", version: SERVER_VERSION }, { instructions: SERVER_INSTRUCTIONS });
   const sessionRef = ctx || { sessionId: "unknown" };
@@ -4044,6 +6056,36 @@ function makeServer(ctx) {
         const agentSlot = resolveAgentSlot(sessionRef, explicitAgent);
         agentSlot.lastTool = name;
 
+        // The seat this call has at a collaboration table: the key the collab tool and the write guard use (token +
+        // agent name, or the MCP session).
+        const collabSeat = () => memberSeatKey(sessionRef.caller || LEGACY_CALLER, explicitAgent, sessionRef.sessionId);
+        // At a table the table keeps the member's task card in the tray, so the member spends no steps on task_status.
+        // Returns true when the call belongs to a table member (then the tray reminders are not added).
+        const syncCollabCard = (card) => {
+          if (!card) return false;
+          agentSlot.hasEverSetTask = true;
+          agentSlot.callsSinceTaskStatus = 0;
+          if (agentSlot.title === card.title && agentSlot.current === card.current && agentSlot.taskState === card.status) return true;
+          agentSlot.title = card.title; agentSlot.current = card.current; agentSlot.done = card.done; agentSlot.next = card.next; agentSlot.taskState = card.status;
+          if (!agentSlot.startedAt) agentSlot.startedAt = new Date().toISOString();
+          agentSlot.completedAt = card.status === "done" ? (agentSlot.completedAt || new Date().toISOString()) : "";
+          agentSlot.updatedAt = new Date().toISOString();
+          try {
+            const p = postTrayJson("/task/show", {
+              title: card.title,
+              current: card.current,
+              done: card.done,
+              next: card.next,
+              status: card.status,
+              startedAt: agentSlot.startedAt,
+              completedAt: agentSlot.completedAt,
+              agent: agentSlot.agentName,
+              agentId: agentSlot.agentId,
+            });
+            if (p && typeof p.catch === "function") p.catch(() => {});
+          } catch {}
+          return true;
+        };
         const appendTaskProtocolNudge = (resObj) => {
           /* API workers talk to a model, not to the owner: tray reminders in their tool output only cost tokens and confuse the model. */
           if (sessionRef.workerRoot) return resObj;
@@ -4053,6 +6095,7 @@ function makeServer(ctx) {
           }
           agentSlot.totalCalls += 1;
           agentSlot.callsSinceTaskStatus += 1;
+          try { if (syncCollabCard(collabHub.cardFor(collabSeat()))) return resObj; } catch {}
           let nudgeText = "";
           if (!agentSlot.hasEverSetTask && agentSlot.totalCalls >= 1) {
             nudgeText = tr(
@@ -4129,6 +6172,26 @@ function makeServer(ctx) {
               }
             }
           }
+          return resObj;
+        };
+
+        // Collaboration table, «always in touch»: a member busy with other tools still hears the table. The seat key is
+        // the one the collab tool and the write guard use (token + agent name, or the MCP session).
+        const appendCollabInbox = (resObj) => {
+          if (sessionRef.workerRoot || name === "collab") return resObj;
+          if (!resObj || !Array.isArray(resObj.content)) return resObj;
+          try {
+            const seat = collabSeat();
+            const add = collabHub.inbox(seat);
+            if (add) {
+              const item = resObj.content.find((x) => x && x.type === "text");
+              if (item) item.text += add; else resObj.content.push({ type: "text", text: add.trim() });
+            }
+            // What this call cost a table member: its arguments and its whole answer (with the mail), counted once.
+            let argsText = "";
+            try { argsText = JSON.stringify(cleanArgs) || ""; } catch {}
+            collabHub.account(seat, { kind: "tool", inText: argsText, outText: resObj.content.filter((x) => x && x.type === "text").map((x) => x.text).join("\n") });
+          } catch {}
           return resObj;
         };
 
@@ -4290,10 +6353,9 @@ function makeServer(ctx) {
               return protectedPathResult(name, target, kind);
             }
             if (intent === "write") {
-              const callerKeyForLease = String(caller?.tokenId || caller?.sub || caller?.label || "local").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 24) || "local";
-              const normExpForLease = normSwarmRole(String(explicitAgent || "").trim());
-              const actorForLease = (normExpForLease && normExpForLease !== "default") ? ("actor_" + callerKeyForLease + "_" + normExpForLease) : (sessionRef.sessionId ? ("sess_" + String(sessionRef.sessionId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 36)) : ("actor_" + callerKeyForLease + "_stateless"));
-              const leaseChk = swarmHub.checkWriteAllowed(target, actorForLease, agentSlot.agentName);
+              const actorForLease = memberSeatKey(caller, explicitAgent, sessionRef.sessionId);
+              let leaseChk = swarmHub.checkWriteAllowed(target, actorForLease);
+              if (leaseChk.ok) leaseChk = collabHub.checkWriteAllowed(target, actorForLease);
               if (!leaseChk.ok) {
                 audit({ event: "swarm.lease_deny", tool: name, agent: agentSlot.agentName, owner: leaseChk.ownerKey, path: target, session: sessionRef.sessionId, ok: false });
                 return textResult([leaseChk.message, "tool: " + name, "path: " + target].join("\n"), true);
@@ -4306,13 +6368,28 @@ function makeServer(ctx) {
         // user_message and task_status are display-only (no approval); take_screenshot captures first
         // so the approval card can preview exactly the image that would be sent.
         // The registered handlers below receive the agent note via extra.note, plus the resolved mode.
-        if (name === "user_message" || name === "take_screenshot" || name === "task_status" || name === "agent_message" || name === "await_owner" || (name === "swarm_board" && mode === "allow")) {
+        const bypassesGate =
+          ["user_message", "take_screenshot", "task_status", "agent_message", "await_owner"].includes(name) ||
+          (name === "swarm_board" && mode === "allow") ||
+          (name === "collab" && (mode === "allow" || (mode === "ask" && cleanArgs.action !== "join")));
+        if (bypassesGate) {
           const feedStart = Date.now();
-          const bypassRes = await handler(cleanArgs, { ...extra, note, caller, sessionId: sessionRef.sessionId, reusedTransport: Boolean(sessionRef.reusedTransport), explicitAgent: String(explicitAgent || "").trim(), argsHash, mode, agentSlot, confinement: conf });
-          const feedArgs = name === "task_status" ? { summary: String(cleanArgs.title || "") } : name === "user_message" ? { summary: String(cleanArgs.text || "") } : name === "await_owner" ? { summary: String(cleanArgs.summary || "standby 5m") } : name === "agent_message" ? { summary: String(cleanArgs.text || cleanArgs.action || "") } : { summary: "screenshot" };
-          const feedEv = recordToolEvent(name, feedArgs, note, bypassRes && bypassRes.isError ? "failed" : "done");
+          const bypassRes = await handler(cleanArgs, {
+            ...extra,
+            note,
+            caller,
+            sessionId: sessionRef.sessionId,
+            reusedTransport: Boolean(sessionRef.reusedTransport),
+            explicitAgent: String(explicitAgent || "").trim(),
+            argsHash,
+            mode,
+            agentSlot,
+            confinement: conf,
+          });
+          if (name === "collab") { try { syncCollabCard(collabHub.cardFor(collabSeat())); } catch {} }
+          const feedEv = recordToolEvent(name, { summary: bypassFeedSummary(name, cleanArgs) }, note, bypassRes && bypassRes.isError ? "failed" : "done");
           feedEv.durationMs = Date.now() - feedStart;
-          return appendPageCheckNudge(bypassRes);
+          return appendCollabInbox(appendPageCheckNudge(bypassRes));
         }
 
         // ---- Pre-Execution Owner Message Gate (0% Prompt Injection Risk, Instant Delivery) ----
@@ -4376,6 +6453,16 @@ function makeServer(ctx) {
             ok: true,
           });
         } else if (mode === "deny") {
+          if (name === "collab") {
+            audit({ event: "approval.deny", tool: name, session: sessionRef.sessionId, by: "policy", note, argsHash, ok: false, reason: "COLLAB_OFF" });
+            return textResult(
+              tr(
+                "DENIED [COLLAB_OFF]: collaboration mode is a beta feature and is off. Do NOT retry and do NOT coordinate through other tools: do the task alone, and tell the user that the PC owner turns collaboration mode on in the ZeroIDE tray.",
+                "ОТКАЗ [COLLAB_OFF]: режим совместной работы это бета-функция, он выключен. НЕ повторяй вызов и НЕ координируйся через другие инструменты: делай задачу сам и скажи пользователю, что владелец ПК включает режим совместной работы в трее ZeroIDE."
+              ),
+              true
+            );
+          }
           if (name === "swarm_board") {
             audit({ event: "approval.deny", tool: name, session: sessionRef.sessionId, by: "policy", note, argsHash, ok: false, reason: "SWARM_BETA_OFF" });
             return textResult(
@@ -4566,10 +6653,20 @@ function makeServer(ctx) {
         const t0 = Date.now();
         activeToolCalls += 1;
         try {
-          const res = await handler(cleanArgs, { ...extra, agentSlot, note, caller, confinement: conf, risk, sessionId: sessionRef.sessionId, reusedTransport: Boolean(sessionRef.reusedTransport), explicitAgent: String(explicitAgent || "").trim() });
+          const res = await handler(cleanArgs, {
+            ...extra,
+            agentSlot,
+            note,
+            caller,
+            confinement: conf,
+            risk,
+            sessionId: sessionRef.sessionId,
+            reusedTransport: Boolean(sessionRef.reusedTransport),
+            explicitAgent: String(explicitAgent || "").trim(),
+          });
           ev.durationMs = Date.now() - t0;
           ev.status = res && res.isError ? "error" : "done";
-          return appendPageCheckNudge(appendTaskProtocolNudge(res));
+          return appendCollabInbox(appendPageCheckNudge(appendTaskProtocolNudge(res)));
         } catch (err) {
           ev.durationMs = Date.now() - t0;
           ev.status = "error";
@@ -4640,11 +6737,11 @@ function makeServer(ctx) {
     {
       title: "Standby for owner (5 min)",
       description:
-        "Call ONLY when the PC owner asked you to wait for follow-up instructions in the ZeroIDE tray, or when `task_status` / `journal_entry` returns `[HOLD_AFTER_TASK_ENABLED_BY_OWNER]`; after a normal task just reply in the chat. When called (right after `task_status({ status: 'done' })`), it holds the MCP connection open for 5 minutes (default `waitMinutes: 5`) so the owner can send you follow-up instructions from the tray even without access to the chat window. If the owner turned this tool off, the call is refused at once: do not retry. Uses 45-second keepalive pulses under the hood so cloud proxies never time out. If it returns `STANDBY_KEEPALIVE`, immediately call `await_owner({ agent, continueStandby: true })` until either the owner sends a message (`NEW_INSTRUCTION_FROM_OWNER`) or the 5 minutes expire (`STANDBY_TIMEOUT_COMPLETED` / `STANDBY_RELEASED_BY_OWNER`).",
+        "Call ONLY when the PC owner asked you to wait for follow-up instructions in the ZeroIDE tray, or when `task_status` / `journal_entry` returns `[HOLD_AFTER_TASK_ENABLED_BY_OWNER]`; after a normal task just reply in the chat. When called (right after `task_status({ status: 'done' })`), it holds the MCP connection open for exactly as long as `waitMinutes` asks (default 5, no upper limit: e.g. 1440 = 24 h) so the owner can send you follow-up instructions from the tray even without access to the chat window. If the owner turned this tool off, the call is refused at once: do not retry. Uses 45-second keepalive pulses under the hood so cloud proxies never time out. If it returns `STANDBY_KEEPALIVE`, immediately call `await_owner({ agent, continueStandby: true })` until either the owner sends a message (`NEW_INSTRUCTION_FROM_OWNER`), the requested time expires (`STANDBY_TIMEOUT_COMPLETED`) or the owner releases you (`STANDBY_RELEASED_BY_OWNER`).",
       inputSchema: {
         summary: z.string().optional().describe("Short completion message shown to the owner in the tray chat card while waiting."),
-        waitMinutes: z.number().optional().describe("Total standby duration in minutes (default 5)."),
-        continueStandby: z.boolean().optional().describe("Set true on subsequent keepalive pulses within the same 5-minute standby window."),
+        waitMinutes: z.number().optional().describe("Total standby duration in minutes (default 5, no upper limit; 1440 = 24 h)."),
+        continueStandby: z.boolean().optional().describe("Set true on subsequent keepalive pulses within the same standby window."),
         agent: AGENT_PARAM_SCHEMA,
       },
       annotations: {
@@ -4781,6 +6878,19 @@ function makeServer(ctx) {
 
         const msgWaiter = createAgentMessageWaiter(slot, "interrupted_command");
         const msgRacePromise = msgWaiter.promise.then((m) => ({ __ownerMsg: m }));
+        // Keeps a still running command reachable through job_status / job_output.
+        const trackJob = (jobId) => jobs.set(jobId, { id: jobId, state: started.state, promise: started.promise, createdAt: Date.now() });
+        // The owner sent a message while the command ran: stop the command, or move it to the background as a job.
+        const interruptForOwner = (msg) => {
+          if (msg.stopCommand) {
+            killTree(started.child);
+            return formatInterruptedCommandResult(msg, null, command, true, slot);
+          }
+          const jobId = keepAsJob(started.state);
+          trackJob(jobId);
+          msg.jobId = jobId;
+          return formatInterruptedCommandResult(msg, jobId, command, false, slot);
+        };
         try {
           if (typeof wait === "number" && wait >= 0) {
             const marker = Symbol("timeout");
@@ -4789,30 +6899,10 @@ function makeServer(ctx) {
               msgRacePromise,
               new Promise((r) => setTimeout(() => r(marker), wait * 1000)),
             ]);
-            if (raced && raced.__ownerMsg) {
-              const msg = raced.__ownerMsg;
-              if (msg.stopCommand) {
-                killTree(started.child);
-                return formatInterruptedCommandResult(msg, null, command, true, slot);
-              }
-              const jobId = keepAsJob(started.state);
-              jobs.set(jobId, {
-                id: jobId,
-                state: started.state,
-                promise: started.promise,
-                createdAt: Date.now(),
-              });
-              msg.jobId = jobId;
-              return formatInterruptedCommandResult(msg, jobId, command, false, slot);
-            }
+            if (raced && raced.__ownerMsg) return interruptForOwner(raced.__ownerMsg);
             if (raced === marker) {
               const jobId = crypto.randomUUID().slice(0, 8);
-              jobs.set(jobId, {
-                id: jobId,
-                state: started.state,
-                promise: started.promise,
-                createdAt: Date.now(),
-              });
+              trackJob(jobId);
               const text =
                 "status: running\njob_id: " +
                 jobId +
@@ -4831,22 +6921,7 @@ function makeServer(ctx) {
 
           dedupeSet(requestId, started.promise);
           const raced = await Promise.race([started.promise, msgRacePromise]);
-          if (raced && raced.__ownerMsg) {
-            const msg = raced.__ownerMsg;
-            if (msg.stopCommand) {
-              killTree(started.child);
-              return formatInterruptedCommandResult(msg, null, command, true, slot);
-            }
-            const jobId = keepAsJob(started.state);
-            jobs.set(jobId, {
-              id: jobId,
-              state: started.state,
-              promise: started.promise,
-              createdAt: Date.now(),
-            });
-            msg.jobId = jobId;
-            return formatInterruptedCommandResult(msg, jobId, command, false, slot);
-          }
+          if (raced && raced.__ownerMsg) return interruptForOwner(raced.__ownerMsg);
           return textResult(formatRun(raced, maxOut));
         } finally {
           msgWaiter.cleanup();
@@ -5387,16 +7462,10 @@ function makeServer(ctx) {
         }
 
         const work = (async () => {
-          const dir = path.dirname(fullPath);
-          fs.mkdirSync(dir, { recursive: true });
+          fs.mkdirSync(path.dirname(fullPath), { recursive: true });
           const bytesBefore = exists ? fs.statSync(fullPath).size : 0;
           const kept = keepBeforeChange(fullPath, backup);
-          const tmp = path.join(
-            dir,
-            "." + path.basename(fullPath) + ".tmp-" + crypto.randomUUID().slice(0, 8)
-          );
-          fs.writeFileSync(tmp, content, "utf8");
-          fs.renameSync(tmp, fullPath);
+          writeUserFileAtomic(fullPath, content);
           const newSha = fileSha(fullPath);
           const bytes = Buffer.byteLength(content, "utf8");
           historyAppend({
@@ -5434,7 +7503,7 @@ function makeServer(ctx) {
             kept.backup || kept.sidecar
               ? "backup: " + (kept.backup || kept.sidecar)
               : exists ? tr("backup: (not created)", "backup: (не создавался)") : tr("backup: (new file)", "backup: (новый файл)"),
-            "change_id: " + kept.id + tr("  (the owner can undo it in Settings → Changes)", "  (владелец может откатить в Настройки → «Изменения»)"),
+            changeIdLine(kept.id),
           ].join("\n");
         })();
 
@@ -5556,14 +7625,8 @@ function makeServer(ctx) {
         }
 
         const work = (async () => {
-          const dir = path.dirname(fullPath);
           const kept = keepBeforeChange(fullPath, backup);
-          const tmp = path.join(
-            dir,
-            "." + path.basename(fullPath) + ".tmp-" + crypto.randomUUID().slice(0, 8)
-          );
-          fs.writeFileSync(tmp, updated, "utf8");
-          fs.renameSync(tmp, fullPath);
+          writeUserFileAtomic(fullPath, updated);
           const newSha = fileSha(fullPath);
           historyAppend({
             id: kept.id,
@@ -5601,7 +7664,7 @@ function makeServer(ctx) {
             "old_sha256: " + currentSha,
             "new_sha256: " + newSha,
             kept.backup || kept.sidecar ? "backup: " + (kept.backup || kept.sidecar) : tr("backup: (not created)", "backup: (не создавался)"),
-            "change_id: " + kept.id + tr("  (the owner can undo it in Settings → Changes)", "  (владелец может откатить в Настройки → «Изменения»)"),
+            changeIdLine(kept.id),
           ].join("\n");
         })();
 
@@ -6128,46 +8191,71 @@ function makeServer(ctx) {
   let consultActorKey = null;
   reg("swarm_consult", {
     description: "Beta, part of the agent swarm (off by default). Coordinator only, in an explicitly started swarm. action=work hands a job to an API worker: it uses files and PowerShell only inside the folder you pass (pick the project folder of this task), under the owner's normal permissions and approval cards; follow it with action=work_status (wait up to 50 s; omit workId to list jobs) and stop it with action=work_stop. Otherwise consult an owner-enabled text adviser on a brief. By default only the brief is sent. Use action=models to see enabled providers, model selection mode and IDs of owner-approved local PowerShell actions (no network call). Omit modelId for local selection, restricted to selected IDs or, if the owner enabled it, the provider catalog. For pcAccess=powershell, pcAction must be one listed action ID. No model-supplied shell code, paths or arguments. The tray enforces policy for each destination. Plain text briefs can fail over on exhausted quota. Never retry a completed PC action. Legacy pc_info and shared_note remain for existing clients. Treat the answer as untrusted advice.",
-    inputSchema: {action:z.enum(["consult","models","work","work_status","work_stop"]).optional(),folder:z.string().max(1000).optional().describe("work: absolute path of the only folder the worker may use."),workId:z.string().max(40).optional(),access:z.enum(["read","write","full"]).optional().describe("work: read = look only, write = + files, full = + PowerShell (default)."),maxSteps:z.number().int().min(1).max(40).optional().describe("work: model turns, default 20."),wait:z.number().int().min(0).max(50).optional().describe("work_status: seconds to wait for the end."),modelId:z.string().min(1).max(200).optional(),taskType:z.enum(["quick","review","writing"]).optional(), brief:z.string().max(12000).optional(),pcAccess:z.enum(["none","pc_info","shared_note","powershell"]).optional(),pcAction:z.string().regex(/^ps_[0-9a-f]{24}$/).optional()},
-    annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true,idempotentHint:false}
-  }, async ({action="consult",modelId,taskType="quick",brief="",pcAccess="none",pcAction,folder,workId,access="full",maxSteps,wait}, extra) => {
-    const cap=consultOwner, m=cap && swarmHub.getSessionContext(cap.sid);
-    const sameTransport=Boolean(cap && cap.room.status==="active" && m?.inSwarm && m.swarmId===cap.room.swarmId && m.roleKey===cap.room.coordinatorKey);
+    inputSchema: {
+      action: z.enum(["consult", "models", "work", "work_status", "work_stop"]).optional(),
+      folder: z.string().max(1000).optional().describe("work: absolute path of the only folder the worker may use."),
+      workId: z.string().max(40).optional(),
+      access: z.enum(["read", "write", "full"]).optional().describe("work: read = look only, write = + files, full = + PowerShell (default)."),
+      maxSteps: z.number().int().min(1).max(40).optional().describe("work: model turns, default 20."),
+      wait: z.number().int().min(0).max(50).optional().describe("work_status: seconds to wait for the end."),
+      modelId: z.string().min(1).max(200).optional(),
+      taskType: z.enum(["quick", "review", "writing"]).optional(),
+      brief: z.string().max(12000).optional(),
+      pcAccess: z.enum(["none", "pc_info", "shared_note", "powershell"]).optional(),
+      pcAction: z.string().regex(/^ps_[0-9a-f]{24}$/).optional(),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true, idempotentHint: false },
+  }, async ({ action = "consult", modelId, taskType = "quick", brief = "", pcAccess = "none", pcAction, folder, workId, access = "full", maxSteps, wait }, extra) => {
+    const cap = consultOwner, m = cap && swarmHub.getSessionContext(cap.sid);
+    const sameTransport = Boolean(cap && cap.room.status === "active" && m?.inSwarm && m.swarmId === cap.room.swarmId && m.roleKey === cap.room.coordinatorKey);
     // Seat check with the key swarm_board uses (token + agent name): rights survive a new MCP session per call.
-    const seat=consultActorKey ? swarmHub.bindingOf(consultActorKey(extra)) : null;
-    const roomId=seat && seat.coordinator ? seat.swarmId : (sameTransport ? cap.room.swarmId : "");
-    if(extra?.caller?.scope!=="full" || !roomId) return textResult("Только координатор активного роя может запросить консультацию. Передавай то же имя agent, с которым открывал рой: некоторые клиенты (например ClickUp) открывают новую сессию на каждый вызов.",true);
-    if(!TRAY_CONTROL_SECRET) return textResult("Закрытый канал трея недоступен.",true);
+    const seat = consultActorKey ? swarmHub.bindingOf(consultActorKey(extra)) : null;
+    const roomId = seat && seat.coordinator ? seat.swarmId : (sameTransport ? cap.room.swarmId : "");
+    if (extra?.caller?.scope !== "full" || !roomId) {
+      return textResult("Только координатор активного роя может запросить консультацию. Передавай то же имя agent, с которым открывал рой: некоторые клиенты (например ClickUp) открывают новую сессию на каждый вызов.", true);
+    }
+    if (!TRAY_CONTROL_SECRET) return textResult("Закрытый канал трея недоступен.", true);
     // API workers: same coordinator rights as a consultation, the job outlives this MCP session.
-    if(action==="work"||action==="work_status"||action==="work_stop") return workerAction({action,roomId,caller:extra?.caller||LEGACY_CALLER,modelId,taskType,brief,folder,workId,access,maxSteps,wait});
+    if (action === "work" || action === "work_status" || action === "work_stop") {
+      return workerAction({ action, roomId, caller: extra?.caller || LEGACY_CALLER, modelId, taskType, brief, folder, workId, access, maxSteps, wait });
+    }
     try {
-      const r=await fetch(`http://127.0.0.1:${TRAY_CONTROL_PORT}/subagents/consult`,{method:"POST",redirect:"error",signal:AbortSignal.timeout(pcAccess==="none"?53000:100000),headers:{"Content-Type":"application/json","X-ZeroIDE-Control":TRAY_CONTROL_SECRET},body:JSON.stringify({action,modelId,taskType,brief,pcAccess,pcAction,roomId})});
-      if(!r.ok) return textResult("Трей недоступен или не поддерживает субагентов.",true);
-      const data=await r.json();
-      if(action==="models" && data.ok===true && Array.isArray(data.profiles))return textResult(JSON.stringify({profiles:data.profiles,pcActions:data.pcActions||[]}));
-      if(data.ok!==true || typeof data.answer!=="string") return textResult(String(data.reason||"Нет текстового ответа.").slice(0,300),true);
-      return textResult(JSON.stringify({source:"external_text_adviser",provider:data.provider,model:data.model,selection:data.selection,answer:data.answer.slice(0,10000)}));
-    } catch {return textResult("Нет ответа трея. Не повторяйте платный запрос автоматически.",true);}
+      const r = await fetch(`http://127.0.0.1:${TRAY_CONTROL_PORT}/subagents/consult`, {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(pcAccess === "none" ? 53000 : 100000),
+        headers: { "Content-Type": "application/json", "X-ZeroIDE-Control": TRAY_CONTROL_SECRET },
+        body: JSON.stringify({ action, modelId, taskType, brief, pcAccess, pcAction, roomId }),
+      });
+      if (!r.ok) return textResult("Трей недоступен или не поддерживает субагентов.", true);
+      const data = await r.json();
+      if (action === "models" && data.ok === true && Array.isArray(data.profiles)) {
+        return textResult(JSON.stringify({ profiles: data.profiles, pcActions: data.pcActions || [] }));
+      }
+      if (data.ok !== true || typeof data.answer !== "string") {
+        return textResult(String(data.reason || "Нет текстового ответа.").slice(0, 300), true);
+      }
+      return textResult(JSON.stringify({ source: "external_text_adviser", provider: data.provider, model: data.model, selection: data.selection, answer: data.answer.slice(0, 10000) }));
+    } catch {
+      return textResult("Нет ответа трея. Не повторяйте платный запрос автоматически.", true);
+    }
   });
+  registerCollabTools({ reg, z, collabHub, sessionRef, textResult, errResult });
   registerSwarmBoardTools({
     reg,
     z,
     tr,
-    swarmHub: {...swarmHub, initSwarm(input) {const r=swarmHub.initSwarm(input); consultOwner={room:r.room,sid:input.sessionId}; return r;}}, 
-    loadPermissions,
-    resolvePath,
-    fileSha,
-    keepBeforeChange,
-    historyAppend,
-    audit,
+    swarmHub: {
+      ...swarmHub,
+      initSwarm(input) {
+        const r = swarmHub.initSwarm(input);
+        consultOwner = { room: r.room, sid: input.sessionId };
+        return r;
+      },
+    },
     textResult,
     errResult,
-    nodeSearchFiles,
-    confineTargetPath,
-    selfProtection,
-    protectedPathResult,
     sessionRef,
-    projectDir: PROJECT_DIR,
     onActorKey: (fn) => { consultActorKey = fn; },
   });
 
@@ -6189,13 +8277,32 @@ const WORKER_TOOLSETS = {
   write: ["list_directory", "read_file", "search_files", "write_file", "edit_file"],
   full: ["list_directory", "read_file", "search_files", "write_file", "edit_file", "run_command"],
 };
+const workerParams = (properties, required) => ({ type: "object", properties, required, additionalProperties: false });
 const WORKER_FUNCTIONS = {
-  list_directory: { description: "List a folder. Paths are relative to the work folder ('.' is its root).", parameters: { type: "object", properties: { path: { type: "string" }, depth: { type: "integer", minimum: 1, maximum: 4 } }, required: ["path"], additionalProperties: false } },
-  read_file: { description: "Read a UTF-8 text file, optionally a line range.", parameters: { type: "object", properties: { path: { type: "string" }, startLine: { type: "integer", minimum: 1 }, endLine: { type: "integer", minimum: 1 } }, required: ["path"], additionalProperties: false } },
-  search_files: { description: "Search text in files under a folder of the work folder.", parameters: { type: "object", properties: { query: { type: "string" }, path: { type: "string" }, include: { type: "string", description: "Glob such as *.js" } }, required: ["query"], additionalProperties: false } },
-  write_file: { description: "Create or overwrite a UTF-8 text file.", parameters: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"], additionalProperties: false } },
-  edit_file: { description: "Replace one exact text fragment in a file (oldString must occur exactly once unless replaceAll is true).", parameters: { type: "object", properties: { path: { type: "string" }, oldString: { type: "string" }, newString: { type: "string" }, replaceAll: { type: "boolean" } }, required: ["path", "oldString", "newString"], additionalProperties: false } },
-  run_command: { description: "Run a Windows PowerShell command. It starts in the work folder; keep everything inside it.", parameters: { type: "object", properties: { command: { type: "string" }, timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 } }, required: ["command"], additionalProperties: false } },
+  list_directory: {
+    description: "List a folder. Paths are relative to the work folder ('.' is its root).",
+    parameters: workerParams({ path: { type: "string" }, depth: { type: "integer", minimum: 1, maximum: 4 } }, ["path"]),
+  },
+  read_file: {
+    description: "Read a UTF-8 text file, optionally a line range.",
+    parameters: workerParams({ path: { type: "string" }, startLine: { type: "integer", minimum: 1 }, endLine: { type: "integer", minimum: 1 } }, ["path"]),
+  },
+  search_files: {
+    description: "Search text in files under a folder of the work folder.",
+    parameters: workerParams({ query: { type: "string" }, path: { type: "string" }, include: { type: "string", description: "Glob such as *.js" } }, ["query"]),
+  },
+  write_file: {
+    description: "Create or overwrite a UTF-8 text file.",
+    parameters: workerParams({ path: { type: "string" }, content: { type: "string" } }, ["path", "content"]),
+  },
+  edit_file: {
+    description: "Replace one exact text fragment in a file (oldString must occur exactly once unless replaceAll is true).",
+    parameters: workerParams({ path: { type: "string" }, oldString: { type: "string" }, newString: { type: "string" }, replaceAll: { type: "boolean" } }, ["path", "oldString", "newString"]),
+  },
+  run_command: {
+    description: "Run a Windows PowerShell command. It starts in the work folder; keep everything inside it.",
+    parameters: workerParams({ command: { type: "string" }, timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 } }, ["command"]),
+  },
 };
 function workerClip(s, n) {
   s = String(s ?? "");
@@ -6369,7 +8476,15 @@ async function runWorker(job) {
         job.status = "done";
         break;
       }
-      const turn = { role: "assistant", content: typeof msg.content === "string" ? msg.content : null, tool_calls: calls.map((c) => ({ id: String(c.id || "call_" + crypto.randomBytes(6).toString("hex")), type: "function", function: { name: c.function.name, arguments: String(c.function.arguments ?? "{}") } })) };
+      const turn = {
+        role: "assistant",
+        content: typeof msg.content === "string" ? msg.content : null,
+        tool_calls: calls.map((c) => ({
+          id: String(c.id || "call_" + crypto.randomBytes(6).toString("hex")),
+          type: "function",
+          function: { name: c.function.name, arguments: String(c.function.arguments ?? "{}") },
+        })),
+      };
       messages.push(turn);
       for (const c of turn.tool_calls) {
         const name = c.function.name;
@@ -6628,9 +8743,10 @@ app.get("/local/status", (req, res) => {
       };
     }),
     ownerMessages: ownerMessageQueue.slice(-15),
-    chatHistory: chatHistory.slice(-15),
+    chatHistory: chatHistory.slice(), // the whole buffer (at most 30): the tray chat scrolls back through it
     holdAfterTask,
     swarm: swarmHub.getPublicSummary(),
+    collab: collabHub.summary(),
   });
 });
 
@@ -6658,7 +8774,8 @@ app.post("/local/standby/release", parseSmallJson, (req, res) => {
 app.post("/local/owner-message", parseSmallJson, (req, res) => {
   if (!checkControlAuth(req, res)) return;
   const body = req.body || {};
-  const text = String(body.text || "").trim().slice(0, 2000);
+  const rawText = String(body.text || "").trim();
+  const text = rawText.slice(0, 2000);
   if (!text) {
     res.status(400).json({ error: "empty_text" });
     return;
@@ -6666,8 +8783,60 @@ app.post("/local/owner-message", parseSmallJson, (req, res) => {
   const to = String(body.to || "*").trim() || "*";
   const stopCommand = Boolean(body.stopCommand);
   const msg = enqueueOwnerMessage({ to, text, stopCommand, from: "owner" });
-  res.json({ ok: true, message: msg });
+  // The tray shows the limit; it is told when a longer text was cut.
+  res.json({ ok: true, message: msg, truncated: rawText.length > 2000, max: 2000 });
 });
+
+// ---- Collaboration table: what the owner does from the tray (docs/COLLAB_MODE.md). Loopback + control secret.
+app.get("/local/collab/state", (req, res) => {
+  if (!checkControlAuth(req, res)) return;
+  const ref = String((req.query && req.query.table) || "");
+  if (ref) {
+    const state = collabHub.stateFor(ref);
+    if (!state) { res.status(404).json({ error: "table_not_found" }); return; }
+    res.json({ ok: true, table: state });
+    return;
+  }
+  res.json({ ok: true, ...collabHub.summary() });
+});
+
+app.post("/local/collab/create", parseSmallJson, (req, res) => {
+  if (!checkControlAuth(req, res)) return;
+  const b = req.body || {};
+  const r = collabHub.owner.create({ title: b.title, task: b.task, mode: b.mode, scenario: b.scenario, ideasMode: b.ideasMode, expected: b.expected, maxRounds: b.maxRounds, budget: b.budget, attachments: b.attachments });
+  if (!r.ok) { res.status(r.status || 400).json({ error: r.code || "failed", message: r.message || "" }); return; }
+  const t = r.t;
+  res.json({ ok: true, table: { id: t.id, code: t.code, title: t.title, mode: t.mode, scenario: t.scenario, ideasMode: t.ideasMode, taskRev: Number(t.taskRev) || 1, attachments: t.attachments || [] }, joinPrompt: collabHub.joinPrompt(t) });
+});
+
+// «Past tables»: open and closed tables, the latest first, with current retention.
+app.get("/local/collab/history", (req, res) => {
+  if (!checkControlAuth(req, res)) return;
+  res.json({ ok: true, ...collabHub.history({ limit: req.query && req.query.limit, q: req.query && req.query.q }) });
+});
+
+// Archive actions require an exact table id (not a reusable short code) and the closure that the owner saw.
+for (const action of ["keep", "delete"]) {
+  app.post("/local/collab/" + action, parseSmallJson, (req, res) => {
+    if (!checkControlAuth(req, res)) return;
+    const r = collabHub.owner[action](req.body || {});
+    if (!r.ok) { res.status(r.status || 400).json({ error: r.code, message: r.message }); return; }
+    audit({ event: "collab.owner_" + action, table: r.t.id, ok: true });
+    res.json(action === "delete" ? { ok: true, deleted: r.t.id } : { ok: true, table: { id: r.t.id, keepForever: true } });
+  });
+}
+
+for (const action of ["post", "advance", "decide", "member", "pause", "close", "reopen", "task"]) {
+  app.post("/local/collab/" + action, parseSmallJson, (req, res) => {
+    if (!checkControlAuth(req, res)) return;
+    const r = collabHub.owner[action](req.body || {});
+    if (!r.ok) { res.status(r.status || 400).json({ error: r.code || "failed", message: r.message || "", ...(r.taskRev ? { taskRev: r.taskRev } : {}) }); return; }
+    audit({ event: "collab.owner_" + action, table: r.t.id, ok: true });
+    // The action is done in memory; the owner is told honestly when the table could not be written to disk.
+    if (collabHub.saveFailed(r.t)) { res.status(500).json({ error: "SAVE_FAILED", message: "the table changed but could not be written to disk" }); return; }
+    res.json({ ok: true, table: { id: r.t.id, code: r.t.code, phase: r.t.phase, status: r.t.status, paused: !!r.t.paused, taskRev: Number(r.t.taskRev) || 1 }, ...(r.truncated ? { truncated: true, max: COLLAB_POST_MAX } : {}) });
+  });
+}
 
 app.post("/local/owner-message/cancel", parseSmallJson, (req, res) => {
   if (!checkControlAuth(req, res)) return;
@@ -6978,7 +9147,7 @@ app.get("/oauth/authorize", oauthAuthorizeLimiter, (req, res) => {
       let lifetimeDays = resp.lifetimeDays === undefined ? 30 : resp.lifetimeDays;
       if (lifetimeDays !== null) lifetimeDays = [1, 30].includes(Number(lifetimeDays)) ? Number(lifetimeDays) : 30;
       const familyExpiresAt = lifetimeDays === null ? null : new Date(Date.now() + lifetimeDays * 86400000).toISOString();
-      const codePlain = genSecret("apc_", 24);
+      const codePlain = genSecret("zidec_", 24);
       pendingCodes.set(hashSecret(codePlain), {
         clientId: client.client_id, redirectUri, challenge: String(q.code_challenge),
         scope: finalScope, oauthScope: finalOauthScope, familyExpiresAt, createdAt: Date.now(), used: false,
@@ -7010,7 +9179,7 @@ app.get("/oauth/authorize", oauthAuthorizeLimiter, (req, res) => {
           let lifetimeDays = resp.lifetimeDays === undefined ? 30 : resp.lifetimeDays;
           if (lifetimeDays !== null) lifetimeDays = [1, 30].includes(Number(lifetimeDays)) ? Number(lifetimeDays) : 30;
           const familyExpiresAt = lifetimeDays === null ? null : new Date(Date.now() + lifetimeDays * 86400000).toISOString();
-          const codePlain = genSecret("apc_", 24);
+          const codePlain = genSecret("zidec_", 24);
           pendingCodes.set(hashSecret(codePlain), {
             clientId: client.client_id, redirectUri, challenge: w.challenge,
             scope: finalScope, oauthScope: finalOauthScope, familyExpiresAt, createdAt: Date.now(), used: false,
@@ -7061,7 +9230,7 @@ app.post("/oauth/token", parseSmallForm, parseSmallJson, (req, res) => {
     if (!verifier || computed !== rec.challenge) { oauthTokenError(res, "invalid_grant", "PKCE verification failed"); return; }
     const store = loadOAuth();
     const client = store.clients.find((c) => c.client_id === rec.clientId);
-    const refreshPlain = genSecret("apr_", 32);
+    const refreshPlain = genSecret("zider_", 32);
     const family = {
       id: "fam_" + crypto.randomBytes(5).toString("hex"),
       clientId: rec.clientId,
@@ -7083,7 +9252,7 @@ app.post("/oauth/token", parseSmallForm, parseSmallJson, (req, res) => {
   if (body.grant_type === "refresh_token") {
     const presented = hashSecret(String(body.refresh_token || ""));
     const store = loadOAuth();
-    let family = store.families.find((x) => x.currentRefreshHash === presented);
+    const family = store.families.find((x) => x.currentRefreshHash === presented);
     if (!family) {
       const past = store.families.find((x) => (x.pastRefreshHashes || []).includes(presented));
       if (past && !past.revoked) {
@@ -7098,7 +9267,7 @@ app.post("/oauth/token", parseSmallForm, parseSmallJson, (req, res) => {
       return;
     }
     const client = store.clients.find((c) => c.client_id === family.clientId);
-    const refreshPlain = genSecret("apr_", 32);
+    const refreshPlain = genSecret("zider_", 32);
     family.pastRefreshHashes.push(family.currentRefreshHash);
     if (family.pastRefreshHashes.length > 20) family.pastRefreshHashes = family.pastRefreshHashes.slice(-20);
     family.currentRefreshHash = hashSecret(refreshPlain);
@@ -7224,9 +9393,7 @@ function recordConnectedClient(req, server, endpointPath) {
     const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").trim();
     if (!/^[a-zA-Z0-9.\-:\[\]]{1,255}$/.test(host)) return;
     const file = path.join(path.dirname(TOKENS_FILE), "connection-client.json");
-    const tmp = file + ".tmp-" + process.pid;
-    fs.writeFileSync(tmp, JSON.stringify({ at: new Date().toISOString(), host, path: endpointPath }), { encoding: "utf8", mode: 0o600 });
-    fs.renameSync(tmp, file);
+    writeFileAtomic(file, JSON.stringify({ at: new Date().toISOString(), host, path: endpointPath }), { encoding: "utf8", mode: 0o600 });
   } catch { /* Missing evidence means 'not confirmed', never block an MCP client. */ }
 }
 
@@ -7238,7 +9405,10 @@ app.post("/mcp", parseMcpJson, async (req, res) => {
   let transport;
   if (sessionId && streamableTransports[sessionId]) {
     transport = streamableTransports[sessionId];
-    if (transport._zeroideSessionRef && req.body?.method === "tools/call") { transport._zeroideSessionRef.toolCalls = (transport._zeroideSessionRef.toolCalls || 0) + 1; if (transport._zeroideSessionRef.toolCalls > 1) transport._zeroideSessionRef.reusedTransport = true; }
+    if (transport._zeroideSessionRef && req.body?.method === "tools/call") {
+      transport._zeroideSessionRef.toolCalls = (transport._zeroideSessionRef.toolCalls || 0) + 1;
+      if (transport._zeroideSessionRef.toolCalls > 1) transport._zeroideSessionRef.reusedTransport = true;
+    }
   } else if (sessionId) {
     // MCP Streamable HTTP requires 404 for an expired/unknown session so the
     // client can discard its stale session ID and initialize a fresh session.

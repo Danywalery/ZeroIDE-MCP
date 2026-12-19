@@ -11,11 +11,11 @@ async function register(name, uri) {
   let body = {}; try { body = await res.json(); } catch {}
   return { status: res.status, body };
 }
-let r1 = await register("RandomSvc", "https://random-service.example/cb");
+const r1 = await register("RandomSvc", "https://random-service.example/cb");
 check("unknown https site CAN register (owner decides)", r1.status === 201 && !!r1.body.client_id, "HTTP " + r1.status + " " + JSON.stringify(r1.body).slice(0, 90));
-let r2 = await register("PlainHttp", "http://random-service.example/cb");
+const r2 = await register("PlainHttp", "http://random-service.example/cb");
 check("remote plain http still rejected (codes over plaintext)", r2.status === 400, "HTTP " + r2.status);
-let r3 = await register("ChatGPT", "https://chatgpt.com/connector/cb");
+const r3 = await register("ChatGPT", "https://chatgpt.com/connector/cb");
 check("known site registers", r3.status === 201, "HTTP " + r3.status);
 async function authorizePage(clientId, redirect) {
   const challenge = crypto.createHash("sha256").update(crypto.randomBytes(32).toString("base64url")).digest("base64url");

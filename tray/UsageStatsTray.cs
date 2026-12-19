@@ -1,5 +1,3 @@
-using System.Drawing;
-using System.Windows.Forms;
 using ZeroIDE.Mcp.ConnectionsV2;
 
 namespace ZeroIDE.Mcp;
@@ -153,9 +151,19 @@ internal sealed class UsageStatsDialog : ConnectionDialogBase
             "Раз в сутки ZeroIDE MCP сообщает автору, что приложением пользуются. Ниже два запроса в точности так, как они ушли бы прямо сейчас. Первый отправляется, когда приложение запущено, второй: когда ИИ-клиент в этот день вызвал хотя бы один инструмент."), 84);
         Body.Controls.Add(new TextBox
         {
-            Text = requests, Multiline = true, ReadOnly = true, WordWrap = true, ScrollBars = ScrollBars.Vertical, TabStop = false,
-            Width = 590, Height = 150, Font = Theme.FontMono(9), BackColor = Color.FromArgb(32, 36, 47), ForeColor = ForeColor,
-            BorderStyle = BorderStyle.FixedSingle, Margin = new Padding(0, 0, 0, 14),
+            Text = requests,
+            Multiline = true,
+            ReadOnly = true,
+            WordWrap = true,
+            ScrollBars = ScrollBars.Vertical,
+            TabStop = false,
+            Width = 590,
+            Height = 150,
+            Font = Theme.FontMono(9),
+            BackColor = Color.FromArgb(32, 36, 47),
+            ForeColor = ForeColor,
+            BorderStyle = BorderStyle.FixedSingle,
+            Margin = new Padding(0, 0, 0, 14),
         });
         Explanation(I18n.T(
             "k: kind of signal. v: app version. os: Windows version. lang: interface language. region: country from Windows settings. woi: the week the app was installed. mode: how this PC is connected. w, m, new: whether this is the first signal this week, this month, ever.",

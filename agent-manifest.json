@@ -60,7 +60,7 @@
                     "installerPrintsSecrets":  false
                 },
     "verify":  {
-                   "expectedTools":  21,
+                   "expectedTools":  22,
                    "port":  39011,
                    "toolsList":  "http://127.0.0.1:39011/mcp",
                    "toolsListAcceptHeader":  "application/json, text/event-stream",

@@ -1,0 +1,365 @@
+{
+  "about": [
+    "Risk rules of the ZeroIDE MCP server. server.mjs reads this file when it starts; a missing or broken file stops the server.",
+    "These are detection rules: a call that matches one is explained on the approval card and, from 'high' up, waits for the owner even under an 'allow' rule.",
+    "command: rules for the text of run_command. Each has a regular expression (pattern and flags, JavaScript syntax), a level (low, medium, high, critical), a group, a code and the sentence for the approval card in English (en) and Russian (ru). Every matching rule is reported, in this order.",
+    "sensitiveRead: file paths whose reading needs the owner's approval: keys, password stores, browser data."
+  ],
+  "command": [
+    {
+      "code": "zeroide_self",
+      "level": "critical",
+      "group": "self",
+      "flags": "i",
+      "pattern": "simulate-click|X-ZeroIDE-Control|tray-config\\.json|\\btokens\\.json\\b|\\boauth\\.json\\b|ZeroIDE-MCP[\\\\/]+server[\\\\/]+config\\.env",
+      "en": "Touches ZeroIDE MCP's own secrets or approval channel.",
+      "ru": "Затрагивает секреты или канал подтверждений самого ZeroIDE MCP."
+    },
+    {
+      "code": "zeroide_tamper",
+      "level": "high",
+      "group": "self",
+      "flags": "i",
+      "pattern": "\\b(Remove-Item|Clear-Content|Set-Content|Out-File|Move-Item|Rename-Item|del|erase)\\b[^\\n]*?(audit\\.jsonl|journal\\.jsonl|permissions\\.json|ZeroIDE-MCP[\\\\/]+(logs|history|server)\\b)",
+      "en": "Changes ZeroIDE MCP's own journals, history or permissions.",
+      "ru": "Меняет журналы, историю или права самого ZeroIDE MCP."
+    },
+    {
+      "code": "disk_wipe",
+      "level": "critical",
+      "group": "disk",
+      "flags": "i",
+      "pattern": "\\b(Format-Volume|Clear-Disk|Initialize-Disk|diskpart|cipher(\\.exe)?\\s+\\/w|format(\\.com)?\\s+[a-z]:)",
+      "en": "Can erase a whole disk or partition.",
+      "ru": "Может стереть целый диск или раздел."
+    },
+    {
+      "code": "backup_wipe",
+      "level": "critical",
+      "group": "backup",
+      "flags": "i",
+      "pattern": "\\b(vssadmin(\\.exe)?\\s+delete|wbadmin(\\.exe)?\\s+delete|shadowcopy\\s+delete|bcdedit)",
+      "en": "Deletes restore points or changes how Windows boots.",
+      "ru": "Удаляет точки восстановления или меняет загрузку Windows."
+    },
+    {
+      "code": "defense_off",
+      "level": "critical",
+      "group": "defense",
+      "flags": "i",
+      "pattern": "(Set-MpPreference\\b[^\\n]*-Disable|Add-MpPreference\\b[^\\n]*-Exclusion|advfirewall\\s+set\\s+[^\\n]*state\\s+off|Set-NetFirewallProfile\\b[^\\n]*-Enabled\\s+(\\$?false|0)|\\bsc(\\.exe)?\\s+(stop|config|delete)\\s+WinDefend)",
+      "en": "Weakens Windows protection (Defender or firewall).",
+      "ru": "Ослабляет защиту Windows (Defender или брандмауэр)."
+    },
+    {
+      "code": "credential_dump",
+      "level": "critical",
+      "group": "creds",
+      "flags": "i",
+      "pattern": "\\b(mimikatz|sekurlsa|lsass|reg(\\.exe)?\\s+save\\s+hklm\\\\+(sam|system|security)|vaultcmd|cmdkey(\\.exe)?\\s+\\/list)\\b",
+      "en": "Looks like an attempt to extract saved passwords or credentials.",
+      "ru": "Похоже на попытку извлечь сохранённые пароли или учётные данные."
+    },
+    {
+      "code": "keylogger",
+      "level": "critical",
+      "group": "spy",
+      "flags": "i",
+      "pattern": "\\b(GetAsyncKeyState|SetWindowsHookEx|GetKeyboardState)\\b",
+      "en": "Can record keystrokes.",
+      "ru": "Может записывать нажатия клавиш."
+    },
+    {
+      "code": "download_exec",
+      "level": "critical",
+      "group": "net",
+      "flags": "i",
+      "pattern": "(Invoke-WebRequest|\\biwr\\b|\\bcurl\\b|\\bwget\\b|Invoke-RestMethod|\\birm\\b|DownloadString|DownloadFile|Net\\.WebClient|Start-BitsTransfer)[\\s\\S]*(\\|\\s*(iex|Invoke-Expression|powershell|pwsh|cmd)\\b|\\biex\\b|Invoke-Expression)|(\\biex\\b|Invoke-Expression)[\\s\\S]*(DownloadString|Invoke-WebRequest|\\biwr\\b|Invoke-RestMethod|\\birm\\b)",
+      "en": "Downloads code from the internet and runs it right away.",
+      "ru": "Скачивает код из интернета и сразу запускает его."
+    },
+    {
+      "code": "admin_grant",
+      "level": "critical",
+      "group": "accounts",
+      "flags": "i",
+      "pattern": "(localgroup\\s+(administrators|администраторы)\\b[^\\n]*\\/add|Add-LocalGroupMember\\b[^\\n]*(Administrators|Администраторы))",
+      "en": "Gives an account administrator rights.",
+      "ru": "Выдаёт учётной записи права администратора."
+    },
+    {
+      "code": "delete_recursive",
+      "level": "high",
+      "group": "delete",
+      "flags": "i",
+      "pattern": "\\b(Remove-Item|rm|ri|del|erase|rd|rmdir)\\b[^\\n|;&]*?(\\s-r(ecurse)?\\b|\\s\\/s\\b|\\s-rf\\b)",
+      "en": "Deletes folders together with everything inside.",
+      "ru": "Удаляет папки вместе со всем содержимым."
+    },
+    {
+      "code": "delete_force",
+      "level": "high",
+      "group": "delete",
+      "flags": "i",
+      "pattern": "\\b(Remove-Item|rm|ri|del|erase)\\b[^\\n|;&]*?(\\s-Force\\b|\\s\\/[fq]\\b)",
+      "en": "Force-deletes files, including hidden and read-only ones.",
+      "ru": "Принудительно удаляет файлы, включая скрытые и защищённые от записи."
+    },
+    {
+      "code": "delete",
+      "level": "medium",
+      "group": "delete",
+      "flags": "i",
+      "pattern": "\\b(Remove-Item|ri|rm|del|erase|rd|rmdir)\\b",
+      "en": "Deletes files or folders.",
+      "ru": "Удаляет файлы или папки."
+    },
+    {
+      "code": "git_destructive",
+      "level": "high",
+      "group": "git",
+      "flags": "i",
+      "pattern": "\\bgit\\s+(push\\b[^\\n]*(\\s--force\\b|\\s-f\\b|\\s--mirror\\b|\\s--delete\\b)|reset\\s+--hard|clean\\s+-[a-z]*[fdx]|checkout\\s+--\\s|branch\\s+-D\\b|filter-branch|reflog\\s+expire)",
+      "en": "Can permanently discard Git history or uncommitted work.",
+      "ru": "Может безвозвратно стереть историю Git или незакоммиченные изменения."
+    },
+    {
+      "code": "git_push",
+      "level": "medium",
+      "group": "git",
+      "flags": "i",
+      "pattern": "\\bgit\\s+push\\b",
+      "en": "Publishes commits to a remote repository.",
+      "ru": "Публикует коммиты во внешний репозиторий."
+    },
+    {
+      "code": "registry_system",
+      "level": "high",
+      "group": "registry",
+      "flags": "i",
+      "pattern": "(reg(\\.exe)?\\s+(add|delete|import|restore|load)\\b[^\\n]*(HKLM|HKEY_LOCAL_MACHINE)|(Set-ItemProperty|New-ItemProperty|Remove-ItemProperty|New-Item|Remove-Item)\\b[^\\n|;]*(HKLM:|HKEY_LOCAL_MACHINE))",
+      "en": "Changes system-wide registry settings.",
+      "ru": "Меняет системные параметры реестра."
+    },
+    {
+      "code": "registry_user",
+      "level": "medium",
+      "group": "registry",
+      "flags": "i",
+      "pattern": "(reg(\\.exe)?\\s+(add|delete|import|restore|load)\\b|(Set-ItemProperty|New-ItemProperty|Remove-ItemProperty)\\b[^\\n|;]*HK(CU|LM|CR|U))",
+      "en": "Changes registry settings.",
+      "ru": "Меняет параметры реестра."
+    },
+    {
+      "code": "autorun",
+      "level": "high",
+      "group": "persist",
+      "flags": "i",
+      "pattern": "(CurrentVersion\\\\+Run(Once)?\\b|Start Menu\\\\+Programs\\\\+Startup|shell:startup|\\\\Winlogon\\b|Image File Execution Options)",
+      "en": "Makes something start automatically with Windows.",
+      "ru": "Добавляет автозапуск вместе с Windows."
+    },
+    {
+      "code": "scheduled_task",
+      "level": "high",
+      "group": "persist",
+      "flags": "i",
+      "pattern": "(schtasks(\\.exe)?\\s+\\/create|Register-ScheduledTask|New-ScheduledTask)",
+      "en": "Creates a scheduled task that runs later, possibly repeatedly.",
+      "ru": "Создаёт задачу планировщика, которая запустится позже, возможно многократно."
+    },
+    {
+      "code": "service_change",
+      "level": "high",
+      "group": "service",
+      "flags": "i",
+      "pattern": "(New-Service|\\bsc(\\.exe)?\\s+(create|config|delete)\\b|Set-Service\\b|Stop-Service\\b|Remove-Service\\b)",
+      "en": "Creates, stops or reconfigures a Windows service.",
+      "ru": "Создаёт, останавливает или перенастраивает службу Windows."
+    },
+    {
+      "code": "power",
+      "level": "high",
+      "group": "power",
+      "flags": "i",
+      "pattern": "(Stop-Computer|Restart-Computer|\\bshutdown(\\.exe)?\\b|\\blogoff(\\.exe)?\\b|SetSuspendState|LockWorkStation)",
+      "en": "Shuts down, restarts, locks or logs off the PC.",
+      "ru": "Выключает, перезагружает, блокирует ПК или завершает сеанс."
+    },
+    {
+      "code": "elevation",
+      "level": "high",
+      "group": "elevate",
+      "flags": "i",
+      "pattern": "(-Verb\\s+RunAs\\b|\\brunas(\\.exe)?\\s)",
+      "en": "Asks Windows for administrator rights.",
+      "ru": "Запрашивает у Windows права администратора."
+    },
+    {
+      "code": "execution_policy",
+      "level": "high",
+      "group": "policy",
+      "flags": "i",
+      "pattern": "Set-ExecutionPolicy\\b(?![^\\n]*-Scope\\s+Process)",
+      "en": "Changes the PowerShell script execution policy.",
+      "ru": "Меняет политику запуска сценариев PowerShell."
+    },
+    {
+      "code": "encoded_command",
+      "level": "high",
+      "group": "obfuscation",
+      "flags": "i",
+      "pattern": "\\s-e(nc|ncodedcommand)?\\s+[A-Za-z0-9+\\/=]{16,}",
+      "en": "Runs an encoded command whose text cannot be reviewed here.",
+      "ru": "Запускает закодированную команду: её текст здесь не прочитать."
+    },
+    {
+      "code": "accounts",
+      "level": "high",
+      "group": "accounts",
+      "flags": "i",
+      "pattern": "(net(\\.exe)?\\s+user\\b[^\\n]*\\/(add|delete)|New-LocalUser|Remove-LocalUser|Set-LocalUser|Disable-LocalUser)",
+      "en": "Creates or changes Windows user accounts.",
+      "ru": "Создаёт или меняет учётные записи Windows."
+    },
+    {
+      "code": "hosts_file",
+      "level": "high",
+      "group": "network",
+      "flags": "i",
+      "pattern": "drivers[\\\\/]+etc[\\\\/]+hosts\\b",
+      "en": "Touches the hosts file, which can redirect websites.",
+      "ru": "Затрагивает файл hosts, через который можно подменять сайты."
+    },
+    {
+      "code": "firewall_rule",
+      "level": "high",
+      "group": "network",
+      "flags": "i",
+      "pattern": "(New-NetFirewallRule|Set-NetFirewallRule|netsh(\\.exe)?\\s+(advfirewall|firewall)\\s+(add|set)\\b)",
+      "en": "Changes firewall rules.",
+      "ru": "Меняет правила брандмауэра."
+    },
+    {
+      "code": "remote_access",
+      "level": "high",
+      "group": "remote",
+      "flags": "i",
+      "pattern": "(Enable-PSRemoting|\\bwinrm\\s|WSMan:|fDenyTSConnections|OpenSSH\\.Server|Start-Service\\s+sshd)",
+      "en": "Turns on remote access to this PC.",
+      "ru": "Включает удалённый доступ к этому ПК."
+    },
+    {
+      "code": "permissions_change",
+      "level": "high",
+      "group": "acl",
+      "flags": "i",
+      "pattern": "(\\btakeown(\\.exe)?\\b|\\bicacls(\\.exe)?\\b[^\\n]*\\/(grant|setowner|reset)|Set-Acl\\b)",
+      "en": "Changes file ownership or access rights.",
+      "ru": "Меняет владельца файлов или права доступа к ним."
+    },
+    {
+      "code": "clear_logs",
+      "level": "high",
+      "group": "traces",
+      "flags": "i",
+      "pattern": "(wevtutil(\\.exe)?\\s+cl\\b|Clear-EventLog|Remove-EventLog|Clear-History)",
+      "en": "Clears Windows event logs or command history.",
+      "ru": "Очищает журналы событий Windows или историю команд."
+    },
+    {
+      "code": "secret_files",
+      "level": "high",
+      "group": "secrets",
+      "flags": "i",
+      "pattern": "([\\\\/]\\.ssh[\\\\/]|\\bid_(rsa|ed25519|ecdsa|dsa)\\b|Login Data|[\\\\/]Cookies\\b|Local State|\\.kdbx\\b|wallet\\.dat|\\.aws[\\\\/]credentials|\\.kube[\\\\/]config|\\.git-credentials|\\.docker[\\\\/]config\\.json|Microsoft[\\\\/](Credentials|Protect)\\b|Telegram Desktop[\\\\/]tdata)",
+      "en": "Accesses stored keys, passwords or browser data.",
+      "ru": "Обращается к ключам, паролям или данным браузера."
+    },
+    {
+      "code": "screen_capture",
+      "level": "high",
+      "group": "spy",
+      "flags": "i",
+      "pattern": "(CopyFromScreen|\\bBitBlt\\b|PrintWindow)",
+      "en": "Captures the screen without the screenshot approval card.",
+      "ru": "Делает снимок экрана в обход карточки подтверждения скриншота."
+    },
+    {
+      "code": "process_system",
+      "level": "high",
+      "group": "process",
+      "flags": "i",
+      "pattern": "(Stop-Process|taskkill(\\.exe)?|\\bkill\\s)[^\\n]*\\b(explorer|svchost|winlogon|csrss|lsass|wininit|services|smss|dwm)\\b",
+      "en": "Stops critical Windows processes.",
+      "ru": "Останавливает важные процессы Windows."
+    },
+    {
+      "code": "process_kill",
+      "level": "medium",
+      "group": "process",
+      "flags": "i",
+      "pattern": "(Stop-Process|taskkill(\\.exe)?|\\bkill\\s)",
+      "en": "Stops running programs.",
+      "ru": "Останавливает запущенные программы."
+    },
+    {
+      "code": "upload",
+      "level": "medium",
+      "group": "net",
+      "flags": "i",
+      "pattern": "((Invoke-WebRequest|Invoke-RestMethod|\\biwr\\b|\\birm\\b)\\b[^\\n|;]*-Method\\s+(Post|Put|Patch)|\\bcurl(\\.exe)?\\b[^\\n|;]*(\\s-d\\b|--data|\\s-F\\b|--form|--upload-file|\\s-T\\b)|Send-MailMessage|\\b(scp|sftp|ftp)(\\.exe)?\\s)",
+      "en": "Sends data from this PC over the network.",
+      "ru": "Отправляет данные с этого ПК по сети."
+    },
+    {
+      "code": "download",
+      "level": "low",
+      "group": "net",
+      "flags": "i",
+      "pattern": "(Invoke-WebRequest|\\biwr\\b|\\bcurl(\\.exe)?\\s|\\bwget\\s|Invoke-RestMethod|\\birm\\b|Start-BitsTransfer|DownloadFile|DownloadString)",
+      "en": "Downloads data from the internet.",
+      "ru": "Скачивает данные из интернета."
+    },
+    {
+      "code": "install",
+      "level": "medium",
+      "group": "install",
+      "flags": "i",
+      "pattern": "(winget(\\.exe)?\\s+(install|upgrade|uninstall)|choco(\\.exe)?\\s+(install|upgrade|uninstall)|scoop\\s+install|msiexec|Install-Module|Install-Package|Add-AppxPackage|npm(\\.cmd)?\\s+(i|install)\\s[^\\n]*(-g\\b|--global)|pip3?(\\.exe)?\\s+install|Enable-WindowsOptionalFeature|\\bdism(\\.exe)?\\s)",
+      "en": "Installs, updates or removes software.",
+      "ru": "Устанавливает, обновляет или удаляет программы."
+    },
+    {
+      "code": "clipboard",
+      "level": "medium",
+      "group": "privacy",
+      "flags": "i",
+      "pattern": "(Get-Clipboard|Set-Clipboard|\\bclip(\\.exe)?\\b|Clipboard\\]::)",
+      "en": "Reads or changes the clipboard.",
+      "ru": "Читает или меняет буфер обмена."
+    },
+    {
+      "code": "env_permanent",
+      "level": "medium",
+      "group": "env",
+      "flags": "i",
+      "pattern": "(\\[Environment\\]::SetEnvironmentVariable\\([^\\n)]*(Machine|User)|\\bsetx(\\.exe)?\\s)",
+      "en": "Permanently changes environment variables.",
+      "ru": "Навсегда меняет переменные среды."
+    },
+    {
+      "code": "dynamic_code",
+      "level": "medium",
+      "group": "dynamic",
+      "flags": "i",
+      "pattern": "(\\biex\\b|Invoke-Expression|\\[System\\.Reflection\\.Assembly\\]::Load|Add-Type\\b[^\\n]*DllImport)",
+      "en": "Runs code generated on the fly.",
+      "ru": "Выполняет код, собранный на лету."
+    }
+  ],
+  "sensitiveRead": {
+    "flags": "i",
+    "pattern": "([\\\\/]\\.ssh[\\\\/](id_[^\\\\/]*|[^\\\\/]*_key|config)$|[\\\\/](Login Data|Cookies|Web Data|Local State)$|\\.kdbx$|wallet\\.dat$|[\\\\/]\\.aws[\\\\/]credentials$|[\\\\/]\\.kube[\\\\/]config$|[\\\\/]\\.git-credentials$|[\\\\/]\\.docker[\\\\/]config\\.json$|[\\\\/]Microsoft[\\\\/](Credentials|Protect)[\\\\/]|Telegram Desktop[\\\\/]tdata)"
+  }
+}

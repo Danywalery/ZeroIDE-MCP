@@ -90,6 +90,7 @@ async function startServer(name, opts = {}) {
   fs.mkdirSync(project, { recursive: true });
   fs.mkdirSync(logs, { recursive: true });
   fs.copyFileSync(serverSrc, path.join(dir, "server.mjs"));
+  fs.copyFileSync(path.join(path.dirname(serverSrc), "risk-rules.json"), path.join(dir, "risk-rules.json"));
   if (opts.webCheck) fs.copyFileSync(path.join(repo, "server", "web-check.mjs"), path.join(dir, "web-check.mjs"));
   fs.symlinkSync(deps, path.join(dir, "node_modules"), "junction");
   const token = secret("tok_");
@@ -448,7 +449,7 @@ async function main() {
 
     const tools = await s.list();
     const names = tools.map((t) => t.name);
-    check("G5 tools/list includes read_image, file_ops, system_info, swarm_board and swarm_consult (21 tools)", ["read_image", "file_ops", "system_info", "swarm_board", "swarm_consult"].every((n) => names.includes(n)) && names.length === 21, names.join(","));
+    check("G5 tools/list includes read_image, file_ops, system_info, swarm_board, swarm_consult and collab (22 tools)", ["read_image", "file_ops", "system_info", "swarm_board", "swarm_consult", "collab"].every((n) => names.includes(n)) && names.length === 22, names.join(","));
     const ann = Object.fromEntries(tools.map((t) => [t.name, t.annotations || {}]));
     check("G5 annotations: file_ops destructive, read_image/system_info read-only", ann.file_ops.destructiveHint === true && ann.read_image.readOnlyHint === true && ann.system_info.readOnlyHint === true, JSON.stringify([ann.file_ops, ann.read_image, ann.system_info]));
     const instr = (s.initResult && s.initResult.instructions) || "";
@@ -529,7 +530,7 @@ async function main() {
     check("G9 with the helper installed, the instructions say how to look at a page", /Web pages: /.test(instr) && /web-check\.mjs' <file-or-url>/.test(instr) && /hidden browser/.test(instr), instr.slice(-900));
     const tools = await s.list();
     const sysTool = tools.find((t) => t.name === "system_info");
-    check("G9 the helper adds no tool: still 21, system_info mentions the command", tools.length === 21 && !!sysTool && /hidden browser/.test(sysTool.description || ""), tools.length + " tools");
+    check("G9 the helper adds no tool: still 22, system_info mentions the command", tools.length === 22 && !!sysTool && /hidden browser/.test(sysTool.description || ""), tools.length + " tools");
     const info = await s.call("system_info", {});
     const hasBrowser = /hidden browser: (?!not found)/.test(info.text);
     check("G9 system_info has a Web pages section", !info.isError && /== Web pages ==/.test(info.text) && /hidden browser: /.test(info.text), info.text);

@@ -1,6 +1,4 @@
-﻿using System;
-using System.Diagnostics;
-using System.Drawing;
+﻿using System.Diagnostics;
 using System.Runtime.InteropServices;
 namespace ZeroIDE.Mcp;
 // Scoped timer precision only while a visible surface is actually animating.
@@ -21,7 +19,8 @@ internal sealed class UiAnimationClock : IDisposable
         else { try { timeEndPeriod(1); } catch { } _precision = false; }
     }
     public void Dispose() => SetActive(false);
-    public static double Follow(double current, double target, double dt, double response = .09) => target + (current - target) * Math.Exp(-Math.Max(0, dt) / response);
+    public static double Follow(double current, double target, double dt, double response = .09) =>
+        target + (current - target) * Math.Exp(-Math.Max(0, dt) / response);
     public static void DrawMarquee(Graphics g, RectangleF track, Color color, double seconds)
     {
         Theme.FillRound(g, track, track.Height / 2, Theme.WithAlpha(color, 30));

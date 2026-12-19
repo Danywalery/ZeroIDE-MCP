@@ -9,6 +9,7 @@ const dependencies=path.resolve('server/node_modules');
 if(!fs.existsSync(dependencies))throw Error('Run npm ci --omit=dev in server before this test');
 const source=path.resolve('server/server.mjs');
 fs.copyFileSync(source,path.join(temp,'server.mjs'));
+fs.copyFileSync(path.join(path.dirname(source),'risk-rules.json'),path.join(temp,'risk-rules.json'));
 fs.symlinkSync(dependencies,path.join(temp,'node_modules'),'junction');
 const token=crypto.randomBytes(32).toString('hex'), secret=crypto.randomBytes(32).toString('hex');
 const local='http://127.0.0.1:39079';

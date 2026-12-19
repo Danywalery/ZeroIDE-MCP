@@ -122,7 +122,7 @@ check("limited call 2 ok", !r.isError, r.text.slice(0, 120));
 r = await call(T("limited"), "read_file", { path: path.join(JAIL, "inside.txt") });
 check("limited call 3 exhausted", r.isError && r.text.includes("TOKEN_EXHAUSTED"), r.text.slice(0, 140));
 
-await initExpect401("apw_unknown_garbage_token", "UNKNOWN_TOKEN", "unknown token -> 401 UNKNOWN_TOKEN");
+await initExpect401("zide_unknown_garbage_token", "UNKNOWN_TOKEN", "unknown token -> 401 UNKNOWN_TOKEN");
 await initExpect401(T("expired"), "TOKEN_EXPIRED", "expired token -> 401 TOKEN_EXPIRED");
 await initExpect401("", "NO_TOKEN", "no token -> 401 NO_TOKEN");
 

@@ -1,8 +1,6 @@
-using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Runtime.InteropServices;
-using System.Windows.Forms;
 
 namespace ZeroIDE.Mcp;
 

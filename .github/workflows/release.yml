@@ -16,6 +16,13 @@ name: Build release
 # which creates a dev-<run-number> release). Works on private repos too;
 # only the download step differs (private releases need an authenticated
 # download, e.g. from the Releases page in the browser).
+#
+# Every public release also gets a signed build provenance attestation
+# (actions/attest, SLSA provenance signed through Sigstore). Anyone can prove
+# that ZeroIDE-MCP-Setup.exe and zeroide-mcp.zip were built by this workflow
+# from the tagged commit, not by hand:
+#   gh attestation verify ZeroIDE-MCP-Setup.exe --repo Danywalery/ZeroIDE-MCP
+# Private repositories skip it (attestations there need GitHub Enterprise Cloud).
 
 on:
   push:
@@ -24,6 +31,10 @@ on:
 
 permissions:
   contents: write
+  # Signed build provenance (see the header): a short-lived Sigstore certificate
+  # through OIDC and a record under the repository's Attestations.
+  id-token: write
+  attestations: write
 
 jobs:
   build:
@@ -76,6 +87,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Older v0.4 server suites failed" }
           node tests/guardian-v05.mjs
           if ($LASTEXITCODE -ne 0) { throw "v0.5 guardian tests failed" }
+          node tests/collab-v07.mjs
+          if ($LASTEXITCODE -ne 0) { throw "v0.7 collaboration table tests failed" }
 
       - name: Page-check helper tests (a hidden Edge or Chrome on the runner)
         shell: powershell
@@ -95,6 +108,8 @@ jobs:
           # The tray launches ServerDir\server.mjs.
           New-Item -ItemType Directory -Force -Path staging/server, staging/installer | Out-Null
           Copy-Item server/server.mjs staging/server/server.mjs
+          # The server does not start without its risk rules.
+          Copy-Item server/risk-rules.json staging/server/risk-rules.json
           Copy-Item AGENT_INSTALL.md, agent-manifest.json, LICENSE, THIRD_PARTY_NOTICES.md staging/
           New-Item -ItemType Directory -Force -Path staging/tools, staging/docs | Out-Null
           Copy-Item tools/Configure-Connection.ps1, tools/Onboarding.Common.ps1, tools/Onboarding.Ngrok.ps1, tools/Test-LocalMcp.ps1, tools/Setup-Ngrok.ps1, tools/Onboarding.Tailscale.ps1, tools/Setup-Tailscale.ps1, tools/Onboarding.Cloudflare.ps1, tools/Setup-Cloudflare.ps1 staging/tools/
@@ -109,7 +124,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          foreach ($path in @('AGENT_INSTALL.md','agent-manifest.json','LICENSE','THIRD_PARTY_NOTICES.md','tools/Configure-Connection.ps1','tools/Onboarding.Common.ps1','tools/Onboarding.Ngrok.ps1','tools/Test-LocalMcp.ps1','tools/Setup-Ngrok.ps1','tools/Onboarding.Tailscale.ps1','tools/Setup-Tailscale.ps1','tools/Onboarding.Cloudflare.ps1','tools/Setup-Cloudflare.ps1','docs/AGENT_CONNECTIONS.md','docs/USAGE_STATS.md','server/server.mjs','server/web-check.mjs','server/node_modules/@modelcontextprotocol/sdk/package.json','ZeroIDE-MCP.exe','installer/install.ps1')) {
+          foreach ($path in @('AGENT_INSTALL.md','agent-manifest.json','LICENSE','THIRD_PARTY_NOTICES.md','tools/Configure-Connection.ps1','tools/Onboarding.Common.ps1','tools/Onboarding.Ngrok.ps1','tools/Test-LocalMcp.ps1','tools/Setup-Ngrok.ps1','tools/Onboarding.Tailscale.ps1','tools/Setup-Tailscale.ps1','tools/Onboarding.Cloudflare.ps1','tools/Setup-Cloudflare.ps1','docs/AGENT_CONNECTIONS.md','docs/USAGE_STATS.md','server/server.mjs','server/risk-rules.json','server/web-check.mjs','server/node_modules/@modelcontextprotocol/sdk/package.json','ZeroIDE-MCP.exe','installer/install.ps1')) {
             if (-not (Test-Path (Join-Path staging $path))) { throw "Package is missing $path" }
           }
           $errors = $null
@@ -144,6 +159,16 @@ jobs:
           if ($want.Count -ne $got.Count) { throw "ZeroIDE-MCP-Setup.exe unpacked $($got.Count) files, the package has $($want.Count)" }
           if ((Get-FileHash (Join-Path $check 'ZeroIDE-MCP.exe')).Hash -ne (Get-FileHash pack/zeroide-mcp/ZeroIDE-MCP.exe).Hash) { throw "The app inside ZeroIDE-MCP-Setup.exe differs from the staged one" }
           "ZeroIDE-MCP-Setup.exe: $([int]((Get-Item ZeroIDE-MCP-Setup.exe).Length / 1MB)) MB, $($got.Count) files inside"
+
+      - name: Attest build provenance (signed, checked with gh attestation verify)
+        # One signed SLSA provenance record for both files: repository, workflow, commit and run.
+        # It runs before publishing, so a release never goes out without it.
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            ZeroIDE-MCP-Setup.exe
+            zeroide-mcp.zip
 
       - name: Create release and upload assets
         shell: pwsh

@@ -1,16 +1,8 @@
-using System;
-using System.Collections.Generic;
-using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Drawing.Text;
-using System.IO;
-using System.Linq;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Threading.Tasks;
-using System.Windows.Forms;
 
 namespace ZeroIDE.Mcp;
 
@@ -69,6 +61,11 @@ public sealed class TokenEntry
 
     [JsonPropertyName("revoked")]
     public bool Revoked { get; set; }
+
+    // When the token was revoked: automatic cleanup counts its keeping time from here.
+    // Tokens revoked by an older version get it from the first cleanup that sees them.
+    [JsonPropertyName("revokedAt")]
+    public string? RevokedAt { get; set; }
 
     [JsonPropertyName("rotatedFrom")]
     public string? RotatedFrom { get; set; }
@@ -238,7 +235,7 @@ public static class AccessStore
             .TrimEnd('=')
             .Replace('+', '-')
             .Replace('/', '_');
-        return "apw_" + b64Url;
+        return "zide_" + b64Url;
     }
 
     public static string GenerateTokenId()
@@ -300,6 +297,7 @@ public static class AccessStore
         var t = reg.Tokens.FirstOrDefault(x => x.Id == id);
         if (t == null) return false;
         t.Revoked = true;
+        t.RevokedAt = DateTime.UtcNow.ToString(IsoUtc);
         SaveTokens(reg);
         return true;
     }
@@ -310,6 +308,7 @@ public static class AccessStore
         var t = reg.Tokens.FirstOrDefault(x => x.Id == id);
         if (t == null) return false;
         t.Revoked = false;
+        t.RevokedAt = null;
         if (!string.IsNullOrEmpty(t.ExpiresAt) && DateTime.TryParse(t.ExpiresAt, out var exp) && exp.ToUniversalTime() <= DateTime.UtcNow)
         {
             int addDays = t.TtlDays.HasValue && t.TtlDays.Value > 0 ? t.TtlDays.Value : 30;
@@ -402,6 +401,7 @@ public static class AccessStore
             if (t.FamilyId == familyId && !t.Revoked)
             {
                 t.Revoked = true;
+                t.RevokedAt = fam.RevokedAt;
                 changedTokens = true;
             }
         }
@@ -433,6 +433,7 @@ public static class AccessStore
         {
             var latest = famTokens[0];
             latest.Revoked = false;
+            latest.RevokedAt = null;
             if (!string.IsNullOrEmpty(latest.ExpiresAt) && DateTime.TryParse(latest.ExpiresAt, out var tExp) && tExp.ToUniversalTime() <= DateTime.UtcNow)
             {
                 latest.ExpiresAt = DateTime.UtcNow.AddHours(1).ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
@@ -556,7 +557,183 @@ public static class AccessStore
         return (I18n.T("Active", "Активна"), Theme.Success, true);
     }
 
+    // ------------------------------------------------------------ tokens that no longer work: bulk delete and automatic cleanup
+    // tokens.json and oauth.json are shared with the server: it adds an OAuth access token on every refresh and counts
+    // requests in the same file. Every change below reads the file, edits it and writes it back at once, so the window
+    // in which a write of the server could be lost stays as short as with a single Delete.
+
+    private const string IsoUtc = "yyyy-MM-ddTHH:mm:ss.fffZ";
+
+    /// <summary>OAuth access tokens live one hour; a spent one is removed this long after it stopped working.</summary>
+    public static readonly TimeSpan OAuthAccessCleanupDelay = TimeSpan.FromHours(1);
+
+    /// <summary>An OAuth client that has no connection left is removed this long after it registered.</summary>
+    public static readonly TimeSpan OrphanClientDelay = TimeSpan.FromDays(1);
+
+    public enum InactiveReason { None, Revoked, Expired, Exhausted }
+
+    public sealed record InactiveSummary(int Total, int Revoked, int Expired, int Exhausted, int OAuth);
+
+    public sealed record CleanupResult(int Tokens, int OAuthTokens, int Families, int Clients)
+    {
+        public static readonly CleanupResult None = new(0, 0, 0, 0);
+        public int Total => Tokens + OAuthTokens + Families + Clients;
+    }
+
+    private static bool TryParseUtc(string? s, out DateTime utc)
+    {
+        utc = default;
+        if (string.IsNullOrWhiteSpace(s)) return false;
+        if (!DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dt)) return false;
+        utc = DateTime.SpecifyKind(dt, DateTimeKind.Utc);
+        return true;
+    }
+
+    /// <summary>Why the token no longer works, in the order the status pill shows it.</summary>
+    public static InactiveReason GetInactiveReason(TokenEntry t, DateTime nowUtc)
+    {
+        if (t.Revoked) return InactiveReason.Revoked;
+        if (TryParseUtc(t.ExpiresAt, out var exp) && exp <= nowUtc) return InactiveReason.Expired;
+        if (t.MaxRequests.HasValue && t.UsedRequests >= t.MaxRequests.Value) return InactiveReason.Exhausted;
+        return InactiveReason.None;
+    }
+
+    /// <summary>When the token stopped working, or null while it works. A token revoked by an older version
+    /// carries no revokedAt: it reports its expiry when that has passed, otherwise null until cleanup stamps it.</summary>
+    public static DateTime? InactiveSince(TokenEntry t, DateTime nowUtc)
+    {
+        switch (GetInactiveReason(t, nowUtc))
+        {
+            case InactiveReason.Revoked:
+                if (TryParseUtc(t.RevokedAt, out var rev)) return rev;
+                return TryParseUtc(t.ExpiresAt, out var revExp) && revExp <= nowUtc ? revExp : null;
+            case InactiveReason.Expired:
+                return TryParseUtc(t.ExpiresAt, out var exp) ? exp : nowUtc;
+            case InactiveReason.Exhausted:
+                if (TryParseUtc(t.LastUsedAt, out var used)) return used;
+                return TryParseUtc(t.CreatedAt, out var created) ? created : nowUtc;
+            default:
+                return null;
+        }
+    }
+
+    public static InactiveSummary SummarizeInactiveTokens(TokensRegistry reg, DateTime nowUtc)
+    {
+        int revoked = 0, expired = 0, exhausted = 0, oauth = 0;
+        foreach (var t in reg.Tokens)
+        {
+            var why = GetInactiveReason(t, nowUtc);
+            if (why == InactiveReason.None) continue;
+            if (why == InactiveReason.Revoked) revoked++;
+            else if (why == InactiveReason.Expired) expired++;
+            else exhausted++;
+            if (t.Source == "oauth") oauth++;
+        }
+        return new InactiveSummary(revoked + expired + exhausted, revoked, expired, exhausted, oauth);
+    }
+
+    /// <summary>Deletes every token that no longer works: revoked, expired or out of requests. Active tokens stay.</summary>
+    public static int DeleteInactiveTokens()
+    {
+        DateTime now = DateTime.UtcNow;
+        var reg = LoadTokens();
+        int removed = reg.Tokens.RemoveAll(t => GetInactiveReason(t, now) != InactiveReason.None);
+        if (removed > 0) SaveTokens(reg);
+        return removed;
+    }
+
+    public static bool IsFamilyInactive(OAuthFamilyEntry f, DateTime nowUtc) =>
+        f.Revoked || (TryParseUtc(f.ExpiresAt, out var exp) && exp <= nowUtc);
+
+    /// <summary>When the OAuth connection stopped working, or null while it works.</summary>
+    public static DateTime? FamilyInactiveSince(OAuthFamilyEntry f, DateTime nowUtc)
+    {
+        bool expired = TryParseUtc(f.ExpiresAt, out var exp) && exp <= nowUtc;
+        if (f.Revoked)
+        {
+            if (TryParseUtc(f.RevokedAt, out var rev)) return rev;
+            return expired ? exp : nowUtc;
+        }
+        return expired ? exp : null;
+    }
+
+    public static int CountInactiveFamilies(OAuthStore store, DateTime nowUtc) =>
+        store.Families.Count(f => IsFamilyInactive(f, nowUtc));
+
+    /// <summary>Deletes disconnected and expired OAuth connections with the access tokens issued to them;
+    /// a client left without connections goes too. Active connections stay.</summary>
+    public static int DeleteInactiveOAuthFamilies()
+    {
+        DateTime now = DateTime.UtcNow;
+        return RemoveFamiliesWhere(f => IsFamilyInactive(f, now));
+    }
+
+    private static int RemoveFamiliesWhere(Func<OAuthFamilyEntry, bool> doomed)
+    {
+        var oauth = LoadOAuth();
+        var ids = new HashSet<string>(oauth.Families.Where(doomed).Select(f => f.Id));
+        if (ids.Count == 0) return 0;
+        var clients = new HashSet<string>(oauth.Families.Where(f => ids.Contains(f.Id)).Select(f => f.ClientId));
+        oauth.Families.RemoveAll(f => ids.Contains(f.Id));
+        oauth.Clients.RemoveAll(c => clients.Contains(c.ClientId) && !oauth.Families.Any(f => f.ClientId == c.ClientId));
+        SaveOAuth(oauth);
+
+        var reg = LoadTokens();
+        if (reg.Tokens.RemoveAll(t => t.FamilyId != null && ids.Contains(t.FamilyId)) > 0) SaveTokens(reg);
+        return ids.Count;
+    }
+
+    /// <summary>Automatic cleanup (Settings → Access → Automatic token cleanup). The tray runs it at start, every
+    /// 30 minutes and when the owner changes the settings.</summary>
+    /// <param name="personal">Delete personal tokens <paramref name="keepDays"/> days after they stopped working.</param>
+    /// <param name="oauth">Delete spent OAuth access tokens an hour after they stopped working, disconnected and expired
+    /// OAuth connections <paramref name="keepDays"/> days after, and clients left without connections a day after they registered.</param>
+    /// <param name="keepDays">0 deletes at once.</param>
+    public static CleanupResult AutoCleanup(bool personal, bool oauth, int keepDays, DateTime nowUtc)
+    {
+        if (!personal && !oauth) return CleanupResult.None;
+        TimeSpan keep = TimeSpan.FromDays(Math.Max(0, keepDays));
+        int families = 0, clients = 0;
+
+        if (oauth)
+        {
+            families = RemoveFamiliesWhere(f => FamilyInactiveSince(f, nowUtc) is DateTime since && nowUtc - since >= keep);
+
+            var store = LoadOAuth();
+            clients = store.Clients.RemoveAll(c =>
+                !store.Families.Any(f => f.ClientId == c.ClientId)
+                && TryParseUtc(c.CreatedAt, out var created) && nowUtc - created >= OrphanClientDelay);
+            if (clients > 0) SaveOAuth(store);
+        }
+
+        var reg = LoadTokens();
+        bool stamped = false;
+        foreach (var t in reg.Tokens)
+        {
+            if (t.Revoked && string.IsNullOrEmpty(t.RevokedAt) && InactiveSince(t, nowUtc) == null)
+            {
+                t.RevokedAt = nowUtc.ToString(IsoUtc);
+                stamped = true;
+            }
+        }
+
+        int personalRemoved = 0, oauthRemoved = 0;
+        reg.Tokens.RemoveAll(t =>
+        {
+            bool isOAuth = t.Source == "oauth";
+            if (isOAuth ? !oauth : !personal) return false;
+            if (InactiveSince(t, nowUtc) is not DateTime since) return false;
+            if (nowUtc - since < (isOAuth ? OAuthAccessCleanupDelay : keep)) return false;
+            if (isOAuth) oauthRemoved++; else personalRemoved++;
+            return true;
+        });
+        if (stamped || personalRemoved + oauthRemoved > 0) SaveTokens(reg);
+
+        return new CleanupResult(personalRemoved, oauthRemoved, families, clients);
+    }
+
     public static string FormatScope(string? scope) => FormatScopeRu(scope);
+
     public static string FormatScopeRu(string? scope) => (scope ?? "").ToLowerInvariant() switch
     {
         "read" => I18n.T("Read-only: files and journals", "Только чтение файлов и журналов"),
@@ -565,6 +742,7 @@ public static class AccessStore
     };
 
     public static string FormatScopeShort(string? scope) => FormatScopeShortRu(scope);
+
     public static string FormatScopeShortRu(string? scope) => (scope ?? "").ToLowerInvariant() switch
     {
         "read" => I18n.T("read", "чтение"),
@@ -627,7 +805,9 @@ internal sealed class CreateTokenDialog : Form
 
         var browse = new AccessActionButton(ButtonKind.Secondary)
         {
-            Text = I18n.T("Browse…", "Обзор…"), Bounds = new Rectangle(484, 490, 128, 44), TabIndex = 7,
+            Text = I18n.T("Browse…", "Обзор…"),
+            Bounds = new Rectangle(484, 490, 128, 44),
+            TabIndex = 7,
         };
         browse.Click += (_, _) =>
         {
@@ -638,12 +818,16 @@ internal sealed class CreateTokenDialog : Form
 
         var cancel = new AccessActionButton(ButtonKind.Secondary)
         {
-            Text = I18n.T("Cancel", "Отмена"), DialogResult = DialogResult.Cancel,
-            Bounds = new Rectangle(312, 600, 112, 44), TabIndex = 8,
+            Text = I18n.T("Cancel", "Отмена"),
+            DialogResult = DialogResult.Cancel,
+            Bounds = new Rectangle(312, 600, 112, 44),
+            TabIndex = 8,
         };
         var create = new AccessActionButton(ButtonKind.Primary)
         {
-            Text = I18n.T("Create token", "Создать токен"), Bounds = new Rectangle(436, 600, 176, 44), TabIndex = 9,
+            Text = I18n.T("Create token", "Создать токен"),
+            Bounds = new Rectangle(436, 600, 176, 44),
+            TabIndex = 9,
         };
         create.Click += (_, _) =>
         {
@@ -859,15 +1043,20 @@ internal sealed class MissedRequestsForm : Form
 
         var close = new AccessActionButton(ButtonKind.Subtle, IconKind.Close)
         {
-            Bounds = new Rectangle(688, 18, 44, 44), AccessibleName = I18n.T("Close", "Закрыть"),
-            DialogResult = DialogResult.Cancel, TabIndex = 1,
+            Bounds = new Rectangle(688, 18, 44, 44),
+            AccessibleName = I18n.T("Close", "Закрыть"),
+            DialogResult = DialogResult.Cancel,
+            TabIndex = 1,
         };
         close.Click += (_, _) => Close();
         Controls.Add(close);
         CancelButton = close;
         _clearButton = new AccessActionButton(ButtonKind.Secondary)
         {
-            Text = I18n.T("Clear list", "Очистить список"), Bounds = new Rectangle(572, 104, 160, 44), TabIndex = 0, Visible = false,
+            Text = I18n.T("Clear list", "Очистить список"),
+            Bounds = new Rectangle(572, 104, 160, 44),
+            TabIndex = 0,
+            Visible = false,
         };
         _clearButton.Click += async (_, _) =>
         {
@@ -908,6 +1097,7 @@ internal sealed class MissedRequestsForm : Form
         base.OnHandleCreated(e);
         AccessDialogDrawing.RoundWindow(this);
     }
+
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
@@ -1139,6 +1329,7 @@ internal sealed class AccessScopeButton : Button
     private bool _hover;
     private readonly string _subtitle;
     private readonly IconKind _icon;
+
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool Selected { get => _selected; set { _selected = value; Invalidate(); } }
 
@@ -1162,6 +1353,7 @@ internal sealed class AccessScopeButton : Button
     protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hover = false; Invalidate(); }
     protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
     protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
@@ -1182,8 +1374,10 @@ internal static class AccessDialogDrawing
 {
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
+
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool ReleaseCapture();
+
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
 
@@ -1191,7 +1385,9 @@ internal static class AccessDialogDrawing
     {
         try { int pref = 2; DwmSetWindowAttribute(f.Handle, 33, ref pref, sizeof(int)); } catch { }
     }
-    public static void Drag(IntPtr hwnd) { ReleaseCapture(); SendMessage(hwnd, 0xA1, (IntPtr)2, IntPtr.Zero); }
+
+    public static void Drag(IntPtr hwnd) { ReleaseCapture(); SendMessage(hwnd, 0xA1, 2, IntPtr.Zero); }
+
     public static void Header(Graphics g, int width, IconKind icon, string title, string subtitle)
     {
         Theme.FillRound(g, new RectangleF(28, 24, 40, 40), 10, Theme.AccentSubtle);
@@ -1201,10 +1397,13 @@ internal static class AccessDialogDrawing
         using var p = new Pen(Theme.Divider);
         g.DrawLine(p, 28, 92, width - 28, 92);
     }
+
     public static void Label(Graphics g, string text, float x, float y, float w) =>
         Theme.DrawText(g, text, Theme.BodyStrong, Theme.TextPrimary, new RectangleF(x, y, w, 22));
+
     public static void Hint(Graphics g, string text, float x, float y, float w) =>
         Theme.DrawText(g, text, Theme.Small, Theme.TextSecondary, new RectangleF(x, y, w, 22));
+
     public static void Border(Graphics g, Rectangle r) =>
         Theme.StrokeRound(g, new RectangleF(.5f, .5f, r.Width - 1f, r.Height - 1f), 8, Theme.BorderStrong);
 }

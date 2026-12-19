@@ -56,7 +56,12 @@ internal static class BetaBadge
         using (var sb = new SolidBrush(PinkLight)) Sparkle(g, new PointF(r.X + padX + star / 2f, centerY), star / 2f, sb);
         var tr = new RectangleF(r.X + padX + star + gap, r.Y, textW + 4f, h);
         using (var tb = new LinearGradientBrush(new RectangleF(tr.X - 2f, tr.Y, tr.Width + 4f, tr.Height), PinkLight, Violet, 0f))
-        using (var sf = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces })
+        using (var sf = new StringFormat(StringFormat.GenericTypographic)
+        {
+            Alignment = StringAlignment.Near,
+            LineAlignment = StringAlignment.Center,
+            FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces
+        })
         {
             // Gradient lettering needs grayscale antialiasing: ClearType only works with solid brushes.
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;

@@ -1,10 +1,7 @@
-using System.Diagnostics;
-using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Windows.Forms;
 
 namespace ZeroIDE.Mcp;
 
@@ -81,6 +78,7 @@ internal sealed partial class SettingsForm
 
     /// <summary>Preview renders (--preview, tests): fixed sample rows instead of the disk.</summary>
     private bool _changesPreview;
+
     internal void SetChangesForPreview((ChangeSlice Slice, Dictionary<string, UndoPlan> Plans, HashSet<string> Copies) data)
     {
         (_changes, _changePlans, _changeCopies) = data;
@@ -95,6 +93,7 @@ internal sealed partial class SettingsForm
         using var pe = new PaintEventArgs(g, new Rectangle(0, 0, Width, Height));
         OnPaint(pe);
     }
+
     internal void PaintForTests(int scrollY)
     {
         _scrollY = Math.Max(0, scrollY);
@@ -105,6 +104,7 @@ internal sealed partial class SettingsForm
             PaintForTests();
         }
     }
+
     internal bool InvokeZoneForTests(string id) { var z = _hitZones.FirstOrDefault(h => h.Id == id); z?.OnClick(); return z != null; }
     internal IReadOnlyList<string> ZoneIdsForTests => _hitZones.Select(h => h.Id).ToList();
     internal string ZoneTooltipForTests(string id) => _hitZones.FirstOrDefault(h => h.Id == id)?.Tooltip ?? "";
@@ -118,7 +118,12 @@ internal sealed partial class SettingsForm
         _changesStamp = HistoryStamp(dir);
     }
 
-    private ChangeFilter CurrentChangeFilter => _changesFilter switch { "today" => ChangeFilter.Today, "deletions" => ChangeFilter.Deletions, _ => ChangeFilter.All };
+    private ChangeFilter CurrentChangeFilter => _changesFilter switch
+    {
+        "today" => ChangeFilter.Today,
+        "deletions" => ChangeFilter.Deletions,
+        _ => ChangeFilter.All
+    };
 
     private static string ChangeKindText(AgentChange c) => c.Kind switch
     {
@@ -620,14 +625,14 @@ internal sealed class ChangeCompareForm : Form
                 base.WndProc(ref m);
                 return;
             }
-            if (pt.X <= corner && pt.Y <= corner) { m.Result = (IntPtr)HTTOPLEFT; return; }
-            if (pt.X >= Width - corner && pt.Y >= Height - corner) { m.Result = (IntPtr)HTBOTTOMRIGHT; return; }
-            if (pt.X <= corner && pt.Y >= Height - corner) { m.Result = (IntPtr)HTBOTTOMLEFT; return; }
-            if (pt.X >= Width - corner && pt.Y <= corner) { m.Result = (IntPtr)HTTOPRIGHT; return; }
-            if (left) { m.Result = (IntPtr)HTLEFT; return; }
-            if (right) { m.Result = (IntPtr)HTRIGHT; return; }
-            if (top) { m.Result = (IntPtr)HTTOP; return; }
-            if (bottom) { m.Result = (IntPtr)HTBOTTOM; return; }
+            if (pt.X <= corner && pt.Y <= corner) { m.Result = HTTOPLEFT; return; }
+            if (pt.X >= Width - corner && pt.Y >= Height - corner) { m.Result = HTBOTTOMRIGHT; return; }
+            if (pt.X <= corner && pt.Y >= Height - corner) { m.Result = HTBOTTOMLEFT; return; }
+            if (pt.X >= Width - corner && pt.Y <= corner) { m.Result = HTTOPRIGHT; return; }
+            if (left) { m.Result = HTLEFT; return; }
+            if (right) { m.Result = HTRIGHT; return; }
+            if (top) { m.Result = HTTOP; return; }
+            if (bottom) { m.Result = HTBOTTOM; return; }
         }
         base.WndProc(ref m);
     }
