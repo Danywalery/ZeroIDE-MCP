@@ -835,7 +835,19 @@ async function main() {
       return { error: !!result.isError, text: content.map((c) => c.text || "").join("\n"), onlyText: content.length > 0 && content.every((c) => c.type === "text") };
     }
     const recognized = await recognize("A1", 9351), empty = await recognize("A2", 9352);
-    check("C37 OCR returns just the selected pixels' text without image data or a disk path (or explicit unavailability)", recognized.onlyText && !recognized.text.includes(s.logs) && (ocrReady ? !recognized.error && /123\s*456/.test(recognized.text) : recognized.error && /OCR_UNAVAILABLE/.test(recognized.text)), recognized.text);
+    let ocrDiag = "";
+    if (process.platform === "win32" && ocrReady && recognized.error) {
+      const m = fs.readFileSync(serverSrc, "utf8").match(/const COLLAB_OCR_SCRIPT = Buffer\.from\(\[([\s\S]*?)\]\.join\("\\n"\), "utf16le"\)\.toString\("base64"\);/);
+      if (m) {
+        const ps = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+        const lines = Function("return [" + m[1] + "]")();
+        const diagRun = spawnSync(ps, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(lines.join("\n"), "utf16le").toString("base64")], {
+          windowsHide: true, timeout: 20000, encoding: "utf8", env: cleanEnv({ ZIDE_OCR_IMAGE: glyphFile }),
+        });
+        ocrDiag = ` | diag status=${diagRun.status} signal=${diagRun.signal} err=${diagRun.error?.message || ""} stdout=${JSON.stringify((diagRun.stdout || "").slice(0, 300))} stderr=${JSON.stringify((diagRun.stderr || "").slice(0, 1200))}`;
+      }
+    }
+    check("C37 OCR returns just the selected pixels' text without image data or a disk path (or explicit unavailability)", recognized.onlyText && !recognized.text.includes(s.logs) && (ocrReady ? !recognized.error && /123\s*456/.test(recognized.text) : recognized.error && /OCR_UNAVAILABLE/.test(recognized.text)), recognized.text + ocrDiag);
     check("C37 a blank picture is distinct from unavailable OCR", empty.onlyText && (ocrReady ? !empty.error && /OCR_NO_TEXT/.test(empty.text) : empty.error && /OCR_UNAVAILABLE/.test(empty.text)), empty.text);
     await s.stop();
   }
