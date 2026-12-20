@@ -635,6 +635,102 @@ internal static partial class TrayUiTests
                 "auto-update downloads & verifies SHA-256, then waits while MCP server is active");
         }
 
+        // Web-redirect fallback when GitHub API is rate-limited (HTTP 403 X-RateLimit-Remaining: 0 / HTTP 429)
+        {
+            var abs = AppUpdater.ParseLatestReleaseRedirect(new Uri("https://github.com/Danywalery/ZeroIDE-MCP/releases/tag/v0.6.1"), out bool none1);
+            var rel = AppUpdater.ParseLatestReleaseRedirect(new Uri("/Danywalery/ZeroIDE-MCP/releases/tag/v0.8.0", UriKind.Relative), out bool none2);
+            var empty = AppUpdater.ParseLatestReleaseRedirect(new Uri("https://github.com/Danywalery/ZeroIDE-MCP/releases"), out bool none3);
+            var badHost = AppUpdater.ParseLatestReleaseRedirect(new Uri("https://evil.example/Danywalery/ZeroIDE-MCP/releases/tag/v9.9.9"), out _);
+            var badHttp = AppUpdater.ParseLatestReleaseRedirect(new Uri("http://github.com/Danywalery/ZeroIDE-MCP/releases/tag/v9.9.9"), out _);
+            var badPath = AppUpdater.ParseLatestReleaseRedirect(new Uri("https://github.com/Danywalery/ZeroIDE-MCP/releases/tag/v9.9.9/extra"), out _);
+            Check(abs != null && !none1 && abs.Version == "0.6.1"
+                && rel != null && !none2 && rel.Version == "0.8.0" && rel.ZipUrl.EndsWith("/download/v0.8.0/zeroide-mcp.zip") && rel.Sha256Url.EndsWith("/download/v0.8.0/zeroide-mcp.zip.sha256")
+                && empty == null && none3
+                && badHost == null && badHttp == null && badPath == null,
+                "ParseLatestReleaseRedirect accepts valid GitHub tags and rejects untrusted/invalid redirects");
+
+            I18n.CurrentLanguage = "ru";
+            using (var updater = new AppUpdater(mockInstall, () => Path.Combine(mockInstall, "logs"), () => false, _ => { }, () => { },
+                new StubHttpHandler(req =>
+                {
+                    string u = req.RequestUri!.AbsoluteUri;
+                    if (u == AppUpdater.LatestReleaseApiUrl)
+                    {
+                        var r = new HttpResponseMessage(HttpStatusCode.Forbidden);
+                        r.Headers.TryAddWithoutValidation("X-RateLimit-Remaining", "0");
+                        return r;
+                    }
+                    if (u == AppUpdater.LatestReleaseWebUrl)
+                    {
+                        var r = new HttpResponseMessage(HttpStatusCode.Found);
+                        r.Headers.Location = new Uri("https://github.com/Danywalery/ZeroIDE-MCP/releases/tag/v0.6.1");
+                        return r;
+                    }
+                    return new HttpResponseMessage(HttpStatusCode.NotFound);
+                }), currentVersion: "0.7.0"))
+            {
+                var st = Task.Run(() => updater.CheckAsync(autoUpdateEnabled: false, userInitiated: true)).GetAwaiter().GetResult();
+                Check(st.Stage == UpdateStage.UpToDate && st.Latest == null && st.Message.Contains("актуальная версия (0.7.0)"),
+                    "rate-limited API falls back to web redirect and reports up-to-date instead of HTTP 403");
+            }
+
+            using (var updater = new AppUpdater(mockInstall, () => Path.Combine(mockInstall, "logs"), () => false, _ => { }, () => { },
+                new StubHttpHandler(req =>
+                {
+                    string u = req.RequestUri!.AbsoluteUri;
+                    if (u == AppUpdater.LatestReleaseApiUrl)
+                    {
+                        return new HttpResponseMessage((HttpStatusCode)429);
+                    }
+                    if (u == AppUpdater.LatestReleaseWebUrl)
+                    {
+                        var r = new HttpResponseMessage(HttpStatusCode.Found);
+                        r.Headers.Location = new Uri("https://github.com/Danywalery/ZeroIDE-MCP/releases/tag/v99.0.0");
+                        return r;
+                    }
+                    return new HttpResponseMessage(HttpStatusCode.NotFound);
+                }), currentVersion: "0.7.0"))
+            {
+                var st = Task.Run(() => updater.CheckAsync(autoUpdateEnabled: false, userInitiated: true)).GetAwaiter().GetResult();
+                Check(st.Stage == UpdateStage.Available && st.Latest != null && st.Latest.Version == "99.0.0" && st.Latest.ZipUrl.EndsWith("/download/v99.0.0/zeroide-mcp.zip"),
+                    "rate-limited API falls back to web redirect and detects a newer release");
+            }
+
+            long resetUnix = DateTimeOffset.UtcNow.AddMinutes(30).ToUnixTimeSeconds();
+            string expectedTime = DateTimeOffset.FromUnixTimeSeconds(resetUnix).ToLocalTime().ToString("HH:mm");
+            using (var updater = new AppUpdater(mockInstall, () => Path.Combine(mockInstall, "logs"), () => false, _ => { }, () => { },
+                new StubHttpHandler(req =>
+                {
+                    string u = req.RequestUri!.AbsoluteUri;
+                    if (u == AppUpdater.LatestReleaseApiUrl)
+                    {
+                        var r = new HttpResponseMessage(HttpStatusCode.Forbidden);
+                        r.Headers.TryAddWithoutValidation("X-RateLimit-Remaining", "0");
+                        r.Headers.TryAddWithoutValidation("X-RateLimit-Reset", resetUnix.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        return r;
+                    }
+                    return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+                }), currentVersion: "0.7.0"))
+            {
+                var st = Task.Run(() => updater.CheckAsync(autoUpdateEnabled: false, userInitiated: true)).GetAwaiter().GetResult();
+                Check(st.Stage == UpdateStage.Error && st.Message.Contains("Лимит запросов GitHub API") && st.Message.Contains(expectedTime),
+                    "rate-limited API shows human-readable reset time when web fallback is unavailable");
+            }
+
+            bool fallbackCalled = false;
+            using (var updater = new AppUpdater(mockInstall, () => Path.Combine(mockInstall, "logs"), () => false, _ => { }, () => { },
+                new StubHttpHandler(req =>
+                {
+                    if (req.RequestUri!.AbsoluteUri == AppUpdater.LatestReleaseWebUrl) fallbackCalled = true;
+                    return new HttpResponseMessage(HttpStatusCode.Forbidden);
+                }), currentVersion: "0.7.0"))
+            {
+                var st = Task.Run(() => updater.CheckAsync(autoUpdateEnabled: false, userInitiated: true)).GetAwaiter().GetResult();
+                Check(st.Stage == UpdateStage.Error && !fallbackCalled && st.Message.Contains("HTTP 403"),
+                    "non-rate-limit HTTP 403 still reports HTTP 403 without web fallback");
+            }
+        }
+
         // Apply script quotes paths safely and preserves ZEROIDE_INSTANCE_ID
         string script = AppUpdater.BuildApplyScript(1234, unpacked, @"C:\Users\Даня\AppData\Local\ZeroIDE-MCP", Path.Combine(updDir, "staging"), Path.Combine(updDir, "update.log"), "v05-sandbox");
         Check(script.Contains("-Update -InstallDir $installDir") && script.Contains("ZEROIDE_INSTANCE_ID") && script.Contains("C:\\Users\\Даня\\AppData\\Local\\ZeroIDE-MCP"),

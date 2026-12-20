@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0 — Unreleased
+## 0.7.0 — 2026-12-20
 
 ### Added
 
@@ -34,6 +34,10 @@
 - **The tray app moved from .NET 8 to .NET 10.** Microsoft no longer supports .NET 8; .NET 10 is supported until November 2028. `ZeroIDE-MCP.exe` is 113 MB instead of 164 MB. It is built without the CET mark, so it also starts on a Windows 10 that has not been updated since early 2023, where a .NET 10 app otherwise stops at once.
 - **Auto-update is on by default for new installations.** A found update is downloaded, checked against its SHA-256 and installed while the MCP server is off; the app then restarts. Existing installations keep the setting they already have (**Settings → About**).
 - **No restart in the middle of the setup wizard.** An open connect wizard now counts as busy, like a running MCP server: the update waits and is applied after the wizard is closed.
+
+### Fixed
+
+- **Update check survives GitHub API rate limits.** When `api.github.com` returns `HTTP 403` (`X-RateLimit-Remaining: 0`) or `HTTP 429`, ZeroIDE now falls back to the non-API `github.com/.../releases/latest` redirect (reports the current version or detects a newer release without hitting the 60/hour API limit). If the fallback is also unavailable, it shows a readable rate-limit message with the reset time instead of raw `HTTP 403`.
 
 ## 0.6.1 — 2026-11-30
 

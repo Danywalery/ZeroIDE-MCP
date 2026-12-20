@@ -128,6 +128,26 @@ internal static partial class TrayUiTests
                 form.RenderPreviewToFile(png, "about", 380);
                 using var builtInPicture = new Bitmap(png); Save(builtInPicture, "settings-support-built-in-ru");
             }
+            // Embedded QR codes: every built-in wallet carries a valid image and its «Open QR code» button triggers the dialog.
+            var qrMissing = new List<string>();
+            SupportWay? openedQr = null;
+            form.OpenQrForTests = w => openedQr = w;
+            foreach (var w in Support.BuiltIn)
+            {
+                using var bmp = Support.LoadQrImage(w);
+                if (!w.HasQr || bmp == null || bmp.Width < 200 || bmp.Height < 200) qrMissing.Add(w.Id);
+                bool qrBtn = Reach("abt_support_qr_" + w.Id) && form.InvokeZoneForTests("abt_support_qr_" + w.Id);
+                if (!qrBtn || openedQr?.Id != w.Id) qrMissing.Add("btn:" + w.Id);
+            }
+            form.OpenQrForTests = null;
+            Check(qrMissing.Count == 0, "support card: every built-in wallet carries a valid QR code and its «Open QR code» button opens it" + (qrMissing.Count == 0 ? "" : " [" + string.Join(",", qrMissing) + "]"));
+            if (Support.BuiltIn.Length > 0)
+            {
+                using var qrDlg = new SupportQrDialog(Support.BuiltIn[^1]);
+                string qrPng = Path.Combine(temp, "support-qr-btc-ru.png");
+                qrDlg.RenderPreviewToFile(qrPng);
+                using var qrPic = new Bitmap(qrPng); Save(qrPic, "support-qr-btc-ru");
+            }
             Support.SetForTests(ways);
             form.PaintForTests(0);
 

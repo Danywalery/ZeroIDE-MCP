@@ -42,6 +42,7 @@ internal sealed partial class SettingsForm : Form
     internal string UpdateBannerTextForTests { get; private set; } = "";
     /// <summary>Tests take what a «Copy» button of the support card copies, so that they leave the clipboard alone.</summary>
     internal Action<string>? CopyTextForTests = null;
+    internal Action<SupportWay>? OpenQrForTests = null;
     /// <summary>The rows of the support card as last drawn, one per line: id|button label|value as shown.</summary>
     internal string SupportRowsForTests { get; private set; } = "";
 
@@ -2642,6 +2643,8 @@ internal sealed partial class SettingsForm : Form
             bool copied = !way.IsLink && _supportCopiedId == way.Id && (DateTime.UtcNow - _supportCopiedAt).TotalSeconds < 2.5;
             string label = way.IsLink ? I18n.T("Open", "Открыть") : copied ? I18n.T("Copied ✓", "Скопировано ✓") : I18n.T("Copy", "Копировать");
             float left = DrawPillButtonRight(g, x + w - 16f, y + 16f, label, copied ? ColGreen : ColPillIdle, copied ? Color.Black : ColTextPrimary, "abt_support_" + way.Id, () => UseSupportWay(way));
+            if (way.HasQr)
+                left = DrawPillButtonRight(g, left - 8f, y + 16f, I18n.T("Open QR code", "Открыть QR код"), ColPillIdle, ColTextPrimary, "abt_support_qr_" + way.Id, () => ShowSupportQr(way));
             string shown = DrawSupportRow(g, x, y, left - 12f - x, rowH, way, drawDivider: i < ways.Count - 1);
             rows.Add(way.Id + "|" + label + "|" + shown);
         }
@@ -2673,6 +2676,14 @@ internal sealed partial class SettingsForm : Form
 
         if (drawDivider) Theme.DrawDivider(g, x + 1f, Width - 32f - 16f, y + rowH - 0.5f);
         return shown;
+    }
+
+    private void ShowSupportQr(SupportWay way)
+    {
+        if (!way.HasQr) return;
+        if (OpenQrForTests != null) { OpenQrForTests(way); return; }
+        using var dlg = new SupportQrDialog(way);
+        dlg.ShowDialog(this);
     }
 
     private void UseSupportWay(SupportWay way)

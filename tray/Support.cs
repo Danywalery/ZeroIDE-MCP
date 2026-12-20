@@ -5,10 +5,13 @@ namespace ZeroIDE.Mcp;
 /// <param name="TitleEn">What it is, in English: the coin and its network, or the name of the page.</param>
 /// <param name="TitleRu">The same in Russian.</param>
 /// <param name="Value">The wallet address exactly as it must be pasted, or the https address of the page.</param>
-internal sealed record SupportWay(string Id, string TitleEn, string TitleRu, string Value)
+internal sealed record SupportWay(string Id, string TitleEn, string TitleRu, string Value, string QrResource = "")
 {
     /// <summary>A page to open rather than an address to copy.</summary>
     public bool IsLink => Value.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True when this way carries an embedded QR code image.</summary>
+    public bool HasQr => !string.IsNullOrEmpty(QrResource);
 
     public string Title => I18n.T(TitleEn, TitleRu);
 }
@@ -31,11 +34,28 @@ internal static class Support
     /// </summary>
     internal static readonly SupportWay[] BuiltIn =
     {
-        new("usdt-trc20", "USDT · TRON network (TRC-20)", "USDT · сеть TRON (TRC-20)", "TBt6857y6Et5SFVpNNeGD91aDLXKToRzMo"),
+        new("usdt-trc20", "USDT · TRON network (TRC-20)", "USDT · сеть TRON (TRC-20)", "TBLUfXAvkLTTh4DANGbR8BN1RM82u1KQ22", "ZeroIDE.SupportQr.usdt-trc20"),
         // The coin of the TON network: it was called Toncoin (TON) until June 2026 and is Gram (GRAM) since.
-        new("gram-ton", "GRAM (Toncoin) · TON network", "GRAM (Toncoin) · сеть TON", "UQB9AOEMFShrNytaP1LXBPVOp0iiGk4EJqiPqe7T1IyHGkh0"),
-        new("btc", "Bitcoin (BTC)", "Bitcoin (BTC)", "19YuEwV1PkUyMqtvgHdWK2Rd46wcG4wPE1"),
+        new("gram-ton", "GRAM (Toncoin) · TON network", "GRAM (Toncoin) · сеть TON", "UQDnBlP_am_w13M6mlc8e0l1FGQzkziGlfPHVWm75FaSrolL", "ZeroIDE.SupportQr.gram-ton"),
+        new("btc", "Bitcoin (BTC)", "Bitcoin (BTC)", "bc1q3y27zjjpswdpvtr44ettushhs6wzw3t57npkss", "ZeroIDE.SupportQr.btc"),
     };
+
+    /// <summary>Loads the embedded QR code image for a support way, or null if absent or unreadable.</summary>
+    internal static Bitmap? LoadQrImage(SupportWay way)
+    {
+        if (!way.HasQr) return null;
+        try
+        {
+            using var stream = typeof(Support).Assembly.GetManifestResourceStream(way.QrResource);
+            if (stream == null) return null;
+            using var ms = new MemoryStream();
+            stream.CopyTo(ms);
+            ms.Position = 0;
+            using var img = Image.FromStream(ms);
+            return new Bitmap(img);
+        }
+        catch { return null; }
+    }
 
     private static IReadOnlyList<SupportWay>? _forTests;
 

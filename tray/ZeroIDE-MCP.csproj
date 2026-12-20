@@ -24,6 +24,9 @@
     <EmbeddedResource Include="../assets/zeroide-logo.ico" LogicalName="ZeroIDE.Logo.ico" />
     <!-- The release text of the version being built: «What's new» shows it after an update, without a network (ReleaseText.Installed). -->
     <EmbeddedResource Include="../docs/RELEASE_NOTES.md" LogicalName="ZeroIDE.ReleaseNotes.md" />
+    <EmbeddedResource Include="../assets/support/usdt-trc20.jpg" LogicalName="ZeroIDE.SupportQr.usdt-trc20" />
+    <EmbeddedResource Include="../assets/support/gram-ton.jpg" LogicalName="ZeroIDE.SupportQr.gram-ton" />
+    <EmbeddedResource Include="../assets/support/btc.jpg" LogicalName="ZeroIDE.SupportQr.btc" />
     <PackageReference Include="System.Management" Version="10.0.15" />
   </ItemGroup>
 

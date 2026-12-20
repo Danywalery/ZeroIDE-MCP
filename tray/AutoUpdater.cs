@@ -72,6 +72,7 @@ internal sealed class AppUpdater : IDisposable
     public const string RepoUrl = "https://github.com/" + RepoOwner + "/" + RepoName;
     public const string ReleasesPageUrl = RepoUrl + "/releases";
     public const string LatestReleaseApiUrl = "https://api.github.com/repos/" + RepoOwner + "/" + RepoName + "/releases/latest";
+    public const string LatestReleaseWebUrl = ReleasesPageUrl + "/latest";
 
     private static readonly string[] TrustedHosts =
     {
@@ -118,6 +119,8 @@ internal sealed class AppUpdater : IDisposable
     private readonly Action<string> _log;
     private readonly Action _exitForUpdate;
     private readonly HttpClient _http;
+    private readonly HttpClient _redirectHttp;
+    private readonly bool _ownsRedirectHttp;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _stateLock = new();
     private UpdateStateSnapshot _state;
@@ -149,6 +152,18 @@ internal sealed class AppUpdater : IDisposable
         _http.Timeout = TimeSpan.FromMinutes(3);
         _http.DefaultRequestHeaders.UserAgent.ParseAdd($"ZeroIDE-MCP/{_currentVersion}");
         _http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+        if (handler != null)
+        {
+            _redirectHttp = _http;
+            _ownsRedirectHttp = false;
+        }
+        else
+        {
+            _redirectHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
+            _redirectHttp.Timeout = TimeSpan.FromSeconds(20);
+            _redirectHttp.DefaultRequestHeaders.UserAgent.ParseAdd($"ZeroIDE-MCP/{_currentVersion}");
+            _ownsRedirectHttp = true;
+        }
         _state = new UpdateStateSnapshot(UpdateStage.Idle, _currentVersion, null, 0, "", null, "", false);
     }
 
@@ -283,6 +298,102 @@ internal sealed class AppUpdater : IDisposable
         catch (JsonException) { return null; }
     }
 
+    internal static bool IsRateLimited(HttpResponseMessage resp)
+    {
+        int code = (int)resp.StatusCode;
+        if (code == 429) return true;
+        if (code != 403) return false;
+        if (resp.Headers.RetryAfter != null) return true;
+        if (resp.Headers.TryGetValues("X-RateLimit-Remaining", out var values))
+        {
+            foreach (string v in values)
+            {
+                if (string.Equals(v.Trim(), "0", StringComparison.Ordinal)) return true;
+            }
+        }
+        return false;
+    }
+
+    internal static DateTimeOffset? TryParseRateLimitReset(HttpResponseMessage resp)
+    {
+        if (resp.Headers.RetryAfter?.Delta is { } delta && delta > TimeSpan.Zero)
+            return DateTimeOffset.Now.Add(delta);
+        if (resp.Headers.RetryAfter?.Date is { } retryDate)
+            return retryDate.ToLocalTime();
+        if (resp.Headers.TryGetValues("X-RateLimit-Reset", out var values))
+        {
+            foreach (string v in values)
+            {
+                if (long.TryParse(v.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out long unix) && unix > 0)
+                {
+                    try { return DateTimeOffset.FromUnixTimeSeconds(unix).ToLocalTime(); }
+                    catch (ArgumentOutOfRangeException) { }
+                }
+            }
+        }
+        return null;
+    }
+
+    internal static ReleaseAssetInfo? ParseLatestReleaseRedirect(Uri? location, out bool noReleasesYet)
+    {
+        noReleasesYet = false;
+        if (location == null) return null;
+        Uri resolved = location.IsAbsoluteUri ? location : new Uri(new Uri(LatestReleaseWebUrl), location);
+        if (!string.Equals(resolved.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return null;
+        if (!string.Equals(resolved.Host, "github.com", StringComparison.OrdinalIgnoreCase)) return null;
+        if (!string.IsNullOrEmpty(resolved.UserInfo)) return null;
+
+        string path = resolved.AbsolutePath.TrimEnd('/');
+        string releasesPath = $"/{RepoOwner}/{RepoName}/releases";
+        if (string.Equals(path, releasesPath, StringComparison.OrdinalIgnoreCase))
+        {
+            noReleasesYet = true;
+            return null;
+        }
+
+        string tagPrefix = releasesPath + "/tag/";
+        if (!path.StartsWith(tagPrefix, StringComparison.OrdinalIgnoreCase)) return null;
+        string rawTag = path[tagPrefix.Length..];
+        if (rawTag.Length == 0 || rawTag.Contains('/')) return null;
+
+        string tag = Uri.UnescapeDataString(rawTag).Trim();
+        if (tag.Contains('/') || tag.Contains('\\') || tag.Contains("..")) return null;
+        if (!TryParseVersion(tag, out int maj, out int min, out int pat, out string pre)) return null;
+
+        string version = string.IsNullOrEmpty(pre) ? $"{maj}.{min}.{pat}" : $"{maj}.{min}.{pat}-{pre}";
+        string escapedTag = Uri.EscapeDataString(tag);
+        string htmlUrl = $"{ReleasesPageUrl}/tag/{escapedTag}";
+        string zipUrl = $"{ReleasesPageUrl}/download/{escapedTag}/zeroide-mcp.zip";
+        string shaUrl = $"{ReleasesPageUrl}/download/{escapedTag}/zeroide-mcp.zip.sha256";
+        if (!IsTrustedDownloadUrl(htmlUrl) || !IsTrustedDownloadUrl(zipUrl) || !IsTrustedDownloadUrl(shaUrl)) return null;
+
+        return new ReleaseAssetInfo(tag, version, "ZeroIDE MCP " + tag, htmlUrl, zipUrl, shaUrl, "", "", "");
+    }
+
+    private async Task<(bool Ok, bool NoReleases, ReleaseAssetInfo? Release)> CheckLatestViaWebRedirectAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, LatestReleaseWebUrl);
+            using var resp = await _redirectHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            int code = (int)resp.StatusCode;
+            Uri? target = code is 301 or 302 or 303 or 307 or 308
+                ? resp.Headers.Location
+                : (resp.IsSuccessStatusCode ? resp.RequestMessage?.RequestUri : null);
+            if (target == null) return (false, false, null);
+
+            var release = ParseLatestReleaseRedirect(target, out bool noReleasesYet);
+            if (noReleasesYet) return (true, true, null);
+            return release != null ? (true, false, release) : (false, false, null);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _log("update check web fallback error: " + ex.GetType().Name);
+            return (false, false, null);
+        }
+    }
+
     internal static string? ParseExpectedSha256(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
@@ -410,6 +521,8 @@ internal sealed class AppUpdater : IDisposable
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(20));
 
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+            ReleaseAssetInfo? release;
+            bool usedWebFallback = false;
             if ((int)resp.StatusCode == 404)
             {
                 SetState(s => s with
@@ -423,19 +536,70 @@ internal sealed class AppUpdater : IDisposable
             }
             if (!resp.IsSuccessStatusCode)
             {
-                string detail = $"HTTP {(int)resp.StatusCode}";
-                _log("update check failed: " + detail);
-                SetState(s => s with
+                bool rateLimited = IsRateLimited(resp);
+                if (rateLimited)
                 {
-                    Stage = UpdateStage.Error,
-                    LastCheckedAt = DateTimeOffset.Now,
-                    Message = I18n.Format("Could not check updates ({0}).", "Не удалось проверить обновления ({0}).", detail),
-                });
-                return State;
+                    var fallback = await CheckLatestViaWebRedirectAsync(timeoutCts.Token).ConfigureAwait(false);
+                    if (fallback.Ok)
+                    {
+                        if (fallback.NoReleases)
+                        {
+                            _log("update check: GitHub API rate-limited; web redirect found no releases yet");
+                            SetState(s => s with
+                            {
+                                Stage = UpdateStage.UpToDate,
+                                Latest = null,
+                                LastCheckedAt = DateTimeOffset.Now,
+                                Message = I18n.T("No published releases found yet.", "Опубликованных релизов пока нет."),
+                            });
+                            return State;
+                        }
+                        if (fallback.Release != null)
+                        {
+                            _log($"update check: GitHub API rate-limited; web redirect returned {fallback.Release.Tag}");
+                            release = fallback.Release;
+                            usedWebFallback = true;
+                        }
+                        else
+                        {
+                            release = null;
+                        }
+                    }
+                    else
+                    {
+                        DateTimeOffset? resetAt = TryParseRateLimitReset(resp);
+                        string detail = $"HTTP {(int)resp.StatusCode} (rate limit)";
+                        _log("update check failed: " + detail + "; web fallback unavailable");
+                        string msg = resetAt != null
+                            ? I18n.Format("GitHub API rate limit reached. Try again after {0}.", "Лимит запросов GitHub API исчерпан. Повторите после {0}.", resetAt.Value.ToString("HH:mm"))
+                            : I18n.T("GitHub API rate limit reached. Try again later.", "Лимит запросов GitHub API исчерпан. Попробуйте позже.");
+                        SetState(s => s with
+                        {
+                            Stage = UpdateStage.Error,
+                            LastCheckedAt = DateTimeOffset.Now,
+                            Message = msg,
+                        });
+                        return State;
+                    }
+                }
+                else
+                {
+                    string detail = $"HTTP {(int)resp.StatusCode}";
+                    _log("update check failed: " + detail);
+                    SetState(s => s with
+                    {
+                        Stage = UpdateStage.Error,
+                        LastCheckedAt = DateTimeOffset.Now,
+                        Message = I18n.Format("Could not check updates ({0}).", "Не удалось проверить обновления ({0}).", detail),
+                    });
+                    return State;
+                }
             }
-
-            string json = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
-            var release = ParseReleaseJson(json);
+            else
+            {
+                string json = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+                release = ParseReleaseJson(json);
+            }
             if (release == null)
             {
                 SetState(s => s with
@@ -453,7 +617,7 @@ internal sealed class AppUpdater : IDisposable
                 SetState(s => s with
                 {
                     Stage = UpdateStage.UpToDate,
-                    Latest = release,
+                    Latest = usedWebFallback && string.IsNullOrWhiteSpace(release.ReleaseNotes) ? null : release,
                     LastCheckedAt = DateTimeOffset.Now,
                     Message = I18n.Format("You have the latest version ({0}).", "Установлена актуальная версия ({0}).", _currentVersion),
                 });
@@ -897,6 +1061,7 @@ internal sealed class AppUpdater : IDisposable
         if (_disposed) return;
         _disposed = true;
         _http.Dispose();
+        if (_ownsRedirectHttp) _redirectHttp.Dispose();
         _gate.Dispose();
     }
 }
