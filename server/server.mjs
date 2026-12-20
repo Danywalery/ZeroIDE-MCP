@@ -4167,16 +4167,20 @@ async function collabAttachmentContent(a, file) {
 // OCR is an explicit read of an already-authorized attachment, not part of upload, join, or ordinary image reads.
 // Use Windows' on-device engine, with the path passed as data and no copy, network call, or stored transcript.
 const COLLAB_OCR_SCRIPT = Buffer.from([
+  "$PSModuleAutoLoadingPreference = 'None'",
   "$ErrorActionPreference = 'Stop'",
   "$ProgressPreference = 'SilentlyContinue'",
-  "Add-Type -AssemblyName System.Runtime.WindowsRuntime",
+  "[void][Reflection.Assembly]::LoadWithPartialName('System.Runtime.WindowsRuntime')",
   "$null = [Windows.Storage.Streams.IRandomAccessStream,Windows.Storage.Streams,ContentType=WindowsRuntime]",
   "$null = [Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]",
   "$null = [Windows.Graphics.Imaging.SoftwareBitmap,Windows.Graphics.Imaging,ContentType=WindowsRuntime]",
   "$null = [Windows.Graphics.Imaging.BitmapPixelFormat,Windows.Graphics.Imaging,ContentType=WindowsRuntime]",
   "$null = [Windows.Media.Ocr.OcrEngine,Windows.Media.Ocr,ContentType=WindowsRuntime]",
   "$null = [Windows.Media.Ocr.OcrResult,Windows.Media.Ocr,ContentType=WindowsRuntime]",
-  "$asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1",
+  "$asTask = $null",
+  "foreach ($m in [System.WindowsRuntimeSystemExtensions].GetMethods()) {",
+  "  if ($m.Name -eq 'AsTask' -and $m.IsGenericMethod -and $m.GetParameters().Count -eq 1 -and $m.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1') { $asTask = $m; break }",
+  "}",
   "function Await($op, [Type]$type) { ($asTask.MakeGenericMethod($type).Invoke($null, @($op))).GetAwaiter().GetResult() }",
   "$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()",
   "if ($null -eq $engine) { [Console]::Out.Write('nolang'); return }",
@@ -4194,7 +4198,9 @@ const COLLAB_OCR_SCRIPT = Buffer.from([
   "        $bmp.Dispose(); $bmp = $converted",
   "      }",
   "      $r = Await ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])",
-  "      $text = (@($r.Lines | ForEach-Object { $_.Text }) -join [string][char]10).Trim()",
+  "      $parts = [System.Collections.Generic.List[string]]::new()",
+  "      foreach ($line in $r.Lines) { $parts.Add($line.Text) }",
+  "      $text = [string]::Join([string][char]10, $parts).Trim()",
   "      $cut = $text.Length -gt 3000",
   "      if ($cut) { $n = 3000; if ([char]::IsHighSurrogate($text[2999])) { $n-- }; $text = $text.Substring(0, $n) }",
   "      [Console]::Out.Write('ok|' + [int]$cut + '|' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($text)))",
@@ -4223,7 +4229,7 @@ async function collabAttachmentOcr(file) {
     const result = await new Promise((resolve) => {
       const child = execFile(ps, ["-NoProfile", "-NonInteractive", "-MTA", "-EncodedCommand", COLLAB_OCR_SCRIPT], {
         windowsHide: true, timeout: 15000, maxBuffer: 32 * 1024,
-        env: { ...process.env, ZIDE_OCR_IMAGE: file },
+        env: { ...process.env, PSModulePath: "", ZIDE_OCR_IMAGE: file },
       }, (error, stdout) => resolve(error ? null : stdout.trim()));
       try { child.stdin?.end(); } catch {}
     });

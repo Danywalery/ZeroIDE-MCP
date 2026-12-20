@@ -62,7 +62,7 @@ function cleanEnv(extra) {
     "ComSpec", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION",
     "OS", "SystemDrive", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
     "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432",
-    "HOME", "LANG", "PSModulePath",
+    "HOME", "LANG", "PSModulePath", "PSModuleAnalysisCachePath",
   ];
   const env = {};
   for (const k of keep) if (process.env[k] !== undefined) env[k] = process.env[k];
