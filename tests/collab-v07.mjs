@@ -840,9 +840,17 @@ async function main() {
       const m = fs.readFileSync(serverSrc, "utf8").match(/const COLLAB_OCR_SCRIPT = Buffer\.from\(\[([\s\S]*?)\]\.join\("\\n"\), "utf16le"\)\.toString\("base64"\);/);
       if (m) {
         const ps = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-        const lines = Function("return [" + m[1] + "]")();
-        const diagRun = spawnSync(ps, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(lines.join("\n"), "utf16le").toString("base64")], {
-          windowsHide: true, timeout: 20000, encoding: "utf8", env: cleanEnv({ ZIDE_OCR_IMAGE: glyphFile }),
+        const rawLines = Function("return [" + m[1] + "]")();
+        const lines = rawLines.map((l) => {
+          if (l.includes("TryCreateFromUserProfileLanguages")) return l + "; [Console]::Error.WriteLine('S1:engine')";
+          if (l.includes("OpenRead(")) return l + "; [Console]::Error.WriteLine('S2:open')";
+          if (l.includes("BitmapDecoder]::CreateAsync")) return l + "; [Console]::Error.WriteLine('S3:decode')";
+          if (l.includes("GetSoftwareBitmapAsync")) return l + "; [Console]::Error.WriteLine('S4:bitmap')";
+          if (l.includes("RecognizeAsync")) return l + "; [Console]::Error.WriteLine('S5:recognize')";
+          return l;
+        });
+        const diagRun = spawnSync(ps, ["-NoProfile", "-NonInteractive", "-MTA", "-EncodedCommand", Buffer.from(lines.join("\n"), "utf16le").toString("base64")], {
+          windowsHide: true, timeout: 20000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: cleanEnv({ ZIDE_OCR_IMAGE: glyphFile }),
         });
         ocrDiag = ` | diag status=${diagRun.status} signal=${diagRun.signal} err=${diagRun.error?.message || ""} stdout=${JSON.stringify((diagRun.stdout || "").slice(0, 300))} stderr=${JSON.stringify((diagRun.stderr || "").slice(0, 1200))}`;
       }

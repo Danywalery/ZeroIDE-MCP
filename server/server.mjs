@@ -4221,10 +4221,11 @@ async function collabAttachmentOcr(file) {
   try {
     const ps = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     const result = await new Promise((resolve) => {
-      execFile(ps, ["-NoProfile", "-NonInteractive", "-EncodedCommand", COLLAB_OCR_SCRIPT], {
+      const child = execFile(ps, ["-NoProfile", "-NonInteractive", "-MTA", "-EncodedCommand", COLLAB_OCR_SCRIPT], {
         windowsHide: true, timeout: 15000, maxBuffer: 32 * 1024,
         env: { ...process.env, ZIDE_OCR_IMAGE: file },
       }, (error, stdout) => resolve(error ? null : stdout.trim()));
+      try { child.stdin?.end(); } catch {}
     });
     if (result === "big") return tooBig();
     if (result === "nolang" || result === null) return unavailable();
