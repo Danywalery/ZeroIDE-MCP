@@ -843,21 +843,21 @@ async function main() {
         const probe = (label, args, env) => {
           const t0 = Date.now();
           const r = spawnSync(ps, args, { windowsHide: true, timeout: 8000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env });
-          return `${label}(${Date.now() - t0}ms,st=${r.status},sig=${r.signal},out=${JSON.stringify((r.stdout || "").slice(0, 80))},err=${JSON.stringify((r.stderr || "").slice(0, 260))})`;
+          console.log(`OCR_DIAG ${label}: ${Date.now() - t0}ms st=${r.status} sig=${r.signal} err=${r.error?.code || ""} out=${JSON.stringify((r.stdout || "").slice(0, 120))} errText=${JSON.stringify((r.stderr || "").replace(/\s+/g, " ").slice(0, 400))}`);
         };
-        const tiny = "[Console]::Error.WriteLine('T0'); Add-Type -AssemblyName System.Runtime.WindowsRuntime; $null=[Windows.Media.Ocr.OcrEngine,Windows.Media.Ocr,ContentType=WindowsRuntime]; $e=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages(); [Console]::WriteLine($null -ne $e)";
+        const tiny = "$ProgressPreference='SilentlyContinue'; [Console]::Error.WriteLine('T0'); Add-Type -AssemblyName System.Runtime.WindowsRuntime; $null=[Windows.Media.Ocr.OcrEngine,Windows.Media.Ocr,ContentType=WindowsRuntime]; $e=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages(); [Console]::WriteLine($null -ne $e)";
         const tinyEnc = Buffer.from(tiny, "utf16le").toString("base64");
         const rawLines = Function("return [" + m[1] + "]")();
-        const traced = ["[Console]::Error.WriteLine('S0:start')", ...rawLines.flatMap((l, idx) => [`[Console]::Error.WriteLine('L${idx + 1}')`, l])].join("\r\n");
+        const traced = ["$ProgressPreference='SilentlyContinue'", "[Console]::Error.WriteLine('S0')", ...rawLines.flatMap((l, idx) => [`[Console]::Error.WriteLine('L${idx + 1}')`, l])].join("\r\n");
         const ps1 = path.join(incoming, "diag-ocr.ps1");
         fs.writeFileSync(ps1, traced, "utf8");
-        const parts = [
-          probe("A_full_tiny", ["-NoProfile", "-NonInteractive", "-EncodedCommand", tinyEnc], { ...process.env }),
-          probe("B_clean_tiny", ["-NoProfile", "-NonInteractive", "-EncodedCommand", tinyEnc], cleanEnv({})),
-          probe("C_clean_file", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps1], cleanEnv({ ZIDE_OCR_IMAGE: glyphFile })),
-          probe("D_full_file", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps1], { ...process.env, ZIDE_OCR_IMAGE: glyphFile }),
-        ];
-        ocrDiag = " | " + parts.join(" ; ");
+        const fullEnc = Buffer.from(rawLines.join("\n"), "utf16le").toString("base64");
+        probe("A_full_tiny", ["-NoProfile", "-NonInteractive", "-EncodedCommand", tinyEnc], { ...process.env });
+        probe("B_clean_tiny", ["-NoProfile", "-NonInteractive", "-EncodedCommand", tinyEnc], cleanEnv({}));
+        probe("C_clean_file", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps1], cleanEnv({ ZIDE_OCR_IMAGE: glyphFile }));
+        probe("D_full_file", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps1], { ...process.env, ZIDE_OCR_IMAGE: glyphFile });
+        probe("E_full_enc", ["-NoProfile", "-NonInteractive", "-EncodedCommand", fullEnc], { ...process.env, ZIDE_OCR_IMAGE: glyphFile });
+        ocrDiag = " (see OCR_DIAG lines above)";
       }
     }
     check("C37 OCR returns just the selected pixels' text without image data or a disk path (or explicit unavailability)", recognized.onlyText && !recognized.text.includes(s.logs) && (ocrReady ? !recognized.error && /123\s*456/.test(recognized.text) : recognized.error && /OCR_UNAVAILABLE/.test(recognized.text)), recognized.text + ocrDiag);
