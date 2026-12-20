@@ -840,19 +840,24 @@ async function main() {
       const m = fs.readFileSync(serverSrc, "utf8").match(/const COLLAB_OCR_SCRIPT = Buffer\.from\(\[([\s\S]*?)\]\.join\("\\n"\), "utf16le"\)\.toString\("base64"\);/);
       if (m) {
         const ps = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+        const probe = (label, args, env) => {
+          const t0 = Date.now();
+          const r = spawnSync(ps, args, { windowsHide: true, timeout: 8000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env });
+          return `${label}(${Date.now() - t0}ms,st=${r.status},sig=${r.signal},out=${JSON.stringify((r.stdout || "").slice(0, 80))},err=${JSON.stringify((r.stderr || "").slice(0, 260))})`;
+        };
+        const tiny = "[Console]::Error.WriteLine('T0'); Add-Type -AssemblyName System.Runtime.WindowsRuntime; $null=[Windows.Media.Ocr.OcrEngine,Windows.Media.Ocr,ContentType=WindowsRuntime]; $e=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages(); [Console]::WriteLine($null -ne $e)";
+        const tinyEnc = Buffer.from(tiny, "utf16le").toString("base64");
         const rawLines = Function("return [" + m[1] + "]")();
-        const lines = rawLines.map((l) => {
-          if (l.includes("TryCreateFromUserProfileLanguages")) return l + "; [Console]::Error.WriteLine('S1:engine')";
-          if (l.includes("OpenRead(")) return l + "; [Console]::Error.WriteLine('S2:open')";
-          if (l.includes("BitmapDecoder]::CreateAsync")) return l + "; [Console]::Error.WriteLine('S3:decode')";
-          if (l.includes("GetSoftwareBitmapAsync")) return l + "; [Console]::Error.WriteLine('S4:bitmap')";
-          if (l.includes("RecognizeAsync")) return l + "; [Console]::Error.WriteLine('S5:recognize')";
-          return l;
-        });
-        const diagRun = spawnSync(ps, ["-NoProfile", "-NonInteractive", "-MTA", "-EncodedCommand", Buffer.from(lines.join("\n"), "utf16le").toString("base64")], {
-          windowsHide: true, timeout: 20000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: cleanEnv({ ZIDE_OCR_IMAGE: glyphFile }),
-        });
-        ocrDiag = ` | diag status=${diagRun.status} signal=${diagRun.signal} err=${diagRun.error?.message || ""} stdout=${JSON.stringify((diagRun.stdout || "").slice(0, 300))} stderr=${JSON.stringify((diagRun.stderr || "").slice(0, 1200))}`;
+        const traced = ["[Console]::Error.WriteLine('S0:start')", ...rawLines.flatMap((l, idx) => [`[Console]::Error.WriteLine('L${idx + 1}')`, l])].join("\r\n");
+        const ps1 = path.join(incoming, "diag-ocr.ps1");
+        fs.writeFileSync(ps1, traced, "utf8");
+        const parts = [
+          probe("A_full_tiny", ["-NoProfile", "-NonInteractive", "-EncodedCommand", tinyEnc], { ...process.env }),
+          probe("B_clean_tiny", ["-NoProfile", "-NonInteractive", "-EncodedCommand", tinyEnc], cleanEnv({})),
+          probe("C_clean_file", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps1], cleanEnv({ ZIDE_OCR_IMAGE: glyphFile })),
+          probe("D_full_file", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps1], { ...process.env, ZIDE_OCR_IMAGE: glyphFile }),
+        ];
+        ocrDiag = " | " + parts.join(" ; ");
       }
     }
     check("C37 OCR returns just the selected pixels' text without image data or a disk path (or explicit unavailability)", recognized.onlyText && !recognized.text.includes(s.logs) && (ocrReady ? !recognized.error && /123\s*456/.test(recognized.text) : recognized.error && /OCR_UNAVAILABLE/.test(recognized.text)), recognized.text + ocrDiag);
